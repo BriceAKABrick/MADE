@@ -8,7 +8,9 @@ import {
   computeMarketQuotes,
   computeTrackedWorldSupplyCents,
   reconcilePlayerDebtAccount,
+  resolveOwnerAccountId,
   syncPlayerBusinessFundsAccount,
+  syncPropertyStorageUsed,
 } from './money';
 import type {
   CommodityId,
@@ -162,21 +164,50 @@ export function migrateWorldState(raw: WorldState): WorldState {
       }
     }
 
+    if (!prop.merchandiseStock) {
+      prop.merchandiseStock = {};
+    }
+
     if (prop.activeOffer) {
       if (typeof prop.activeOffer.offerVersion !== 'number') {
         prop.activeOffer.offerVersion = 1;
       }
       if (!prop.activeOffer.counterpartyAccountId) {
-        const broker = migrated.npcs[prop.activeOffer.brokerNpcId];
-        if (broker?.organizationId && migrated.organizations[broker.organizationId]) {
-          prop.activeOffer.counterpartyAccountId = `org:${broker.organizationId}`;
-        } else if (broker) {
-          prop.activeOffer.counterpartyAccountId = `npc:${broker.id}`;
+        if (prop.businessId && migrated.businesses[prop.businessId]) {
+          prop.activeOffer.counterpartyAccountId = `biz:${prop.businessId}`;
         } else {
-          prop.activeOffer.counterpartyAccountId = `market:${prop.activeOffer.commodityId}`;
+          const broker = migrated.npcs[prop.activeOffer.brokerNpcId];
+          if (broker?.organizationId && migrated.organizations[broker.organizationId]) {
+            prop.activeOffer.counterpartyAccountId = `org:${broker.organizationId}`;
+          } else if (broker) {
+            prop.activeOffer.counterpartyAccountId = `npc:${broker.id}`;
+          } else {
+            prop.activeOffer.counterpartyAccountId = `market:${prop.activeOffer.commodityId}`;
+          }
+        }
+      }
+      if (prop.activeOffer.side === 'sell_to_player') {
+        if (!prop.activeOffer.stockSource) {
+          const linkedBiz = prop.businessId ? migrated.businesses[prop.businessId] : null;
+          if (
+            linkedBiz &&
+            linkedBiz.inputCommodityId === prop.activeOffer.commodityId &&
+            linkedBiz.inputStock >= prop.activeOffer.quantityAvailable
+          ) {
+            prop.activeOffer.stockSource = 'business_input';
+          } else {
+            prop.activeOffer.stockSource = 'property_merchandise';
+          }
+        }
+        if (
+          prop.activeOffer.stockSource === 'property_merchandise' &&
+          (prop.merchandiseStock[prop.activeOffer.commodityId] ?? 0) < prop.activeOffer.quantityAvailable
+        ) {
+          prop.merchandiseStock[prop.activeOffer.commodityId] = prop.activeOffer.quantityAvailable;
         }
       }
     }
+    syncPropertyStorageUsed(migrated, prop);
   }
 
   // 3. Backfill businesses landlordAccountId and closure metadata
@@ -223,10 +254,31 @@ export function migrateWorldState(raw: WorldState): WorldState {
           ? 'external_consumer_sector'
           : rawDebt.creditorId;
 
+    const inferredCreditorAccount =
+      rawDebt.creditorAccountId ??
+      resolveOwnerAccountId(
+        migrated,
+        normalizedCreditorId,
+        obligationType === 'rent_arrears' || obligationType === 'business_rent'
+          ? 'external_landlords'
+          : obligationType === 'living_arrears'
+            ? 'external_consumer_sector'
+            : obligationType === 'business_payroll'
+              ? 'external_labor_market'
+              : 'external_wholesale_producers'
+      );
+
     const normalizedDebt: DebtRecord = {
       ...rawDebt,
       debtorId,
       creditorId: normalizedCreditorId,
+      creditorAccountId: inferredCreditorAccount,
+      representativeNpcId:
+        rawDebt.representativeNpcId !== undefined
+          ? rawDebt.representativeNpcId
+          : migrated.npcs[normalizedCreditorId]
+            ? normalizedCreditorId
+            : null,
       obligationType,
       contractOrLeaseId:
         rawDebt.contractOrLeaseId ??

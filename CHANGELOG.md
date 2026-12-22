@@ -2,6 +2,21 @@
 
 All notable changes to **MADE** are documented in this file.
 
+## [Alpha 0.1.3a] — Economic Reliability Patch
+
+### Fixed
+- **Negotiated Trade Validation & Anti-Replay (`src/core/npcEngine.ts`, `src/core/economy.ts`, `src/App.tsx`):** Bound negotiated property trades to live `offerId`, `offerVersion`, `counterpartyAccountId`, and `expiresDay` via shared validation in `buyCommodity()` / `sellCommodity()`, eliminated silent Spot Market fallback on exhausted/replaced property offers, enforced single handling-time clock consumption via `advanceTradeClockMinutes()`, and prevented duplicate settlement with stable `settlementTxId` + `settled` guards.
+- **Property Inventory Conservation (`src/core/economy.ts`, `src/core/money.ts`, `src/core/npcEngine.ts`):** Added pre-payment buyer storage capacity checks (`getPropertyAvailableReceiveCapacity`) in both `buildTradePreview()` and `sellCommodity()` (eliminating silent `Math.min` stock destruction on full businesses like `Halsted Corner Grocer` `24/24`) and backed `sell_to_player` wholesale offers with real physical stock (`prop.merchandiseStock` / `biz.inputStock`).
+- **Debt Counterparty Ownership (`src/core/money.ts`, `src/core/economy.ts`, `src/core/npcEngine.ts`, `src/components/PeopleScreen.tsx`):** Recorded explicit `creditorAccountId` (`biz:*`, `org:*`, `npc:*`, `external_*`) and `representativeNpcId` on `DebtRecord` so business trade-credit repayments and extension fees (e.g., `Fulton Cold Storage` via `Sal Bellomo`) and organization-backed loan repayments route directly to the true funding entity instead of broker personal cash.
+- **Unfunded Employer Payroll & Contract Atomicity (`src/core/economy.ts`, `src/core/contracts.ts`):** Removed silent `external_labor_market` subsidies for insolvent named employers and silent `external_consumer_sector` subsidies for unfunded named contract issuers; reordered `completeContract()` so funding validation and idempotent `executeTransfer()` succeed before mutating inventory, fatigue, stress, skills, reputation, contract, or promise state.
+- **Combined Cash & Bank Nightly Bill Settlement (`src/core/money.ts`, `src/core/simulation.ts`):** Added `settleObligationFromLiquidFunds()` so midnight housing rent and living/upkeep obligations draw from `player_cash` first and `player_bank` second, applying partial payments and recording arrears strictly for the unpaid shortfall.
+
+### Added
+- **21 New Regression Tests (`src/core/simulation.test.ts`):** Expanded automated test coverage from `40` to `61 / 61` passing tests covering all five reliability fixes, save migration round-trips, and end-to-end `$0.00` reconciliation.
+- **Explicit Debt Status Breakdown in Stress Harness (`src/core/auditStressTest.ts`) & Patch Report (`ALPHA_0_1_3A_RELIABILITY_REPORT.md`):** Separated `activeDebtCount`, `defaultedDebtCount`, and `totalOutstandingDebtCount` across all 3 seeds over 365 days and documented deferred COGS and succession estate-settlement limitations.
+
+---
+
 ## [Alpha 0.1.3] — Economic Integrity
 
 ### Added

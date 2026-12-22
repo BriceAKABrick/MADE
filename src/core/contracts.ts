@@ -5,12 +5,66 @@
  */
 
 import { awardSkillExperience } from './economy';
-import { ensureIntCents, executeTransfer, formatCents, getAccountBalanceCents } from './money';
+import {
+  ensureIntCents,
+  executeTransfer,
+  formatCents,
+  getAccountBalanceCents,
+  getPropertyAvailableReceiveCapacity,
+  syncPropertyStorageUsed,
+} from './money';
 import { addNPCMemory, canAccessNPC } from './npcEngine';
 import type { ActiveContract, CommodityId, FinancialAccountId, WorldState } from './types';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+/**
+ * Resolves the authoritative funding account for a contract issuer.
+ * Named simulated issuers (NPCs, their organizations, or their owned businesses) MUST fund
+ * payouts from their real accounts — NEVER silently substitute unrelated external_consumer_sector money.
+ */
+function resolveContractPayerAccount(
+  state: WorldState,
+  issuerNpcId: string,
+  organizationId: string | null,
+  rewardCents: number
+): FinancialAccountId | null {
+  const npc = state.npcs[issuerNpcId];
+  const org = organizationId ? state.organizations[organizationId] : null;
+  const workProp = npc?.workPropertyId ? state.properties[npc.workPropertyId] : null;
+  const linkedBiz =
+    workProp?.businessId && state.businesses[workProp.businessId]
+      ? state.businesses[workProp.businessId]
+      : null;
+  const issuerControlledBiz =
+    linkedBiz &&
+    linkedBiz.isOpen &&
+    (linkedBiz.ownerId === npc?.id || linkedBiz.managerNpcId === npc?.id)
+      ? linkedBiz
+      : null;
+
+  if (org && getAccountBalanceCents(state, `org:${org.id}`) >= rewardCents) {
+    return `org:${org.id}`;
+  }
+  if (
+    issuerControlledBiz &&
+    getAccountBalanceCents(state, `biz:${issuerControlledBiz.id}`) >= rewardCents
+  ) {
+    return `biz:${issuerControlledBiz.id}`;
+  }
+  if (npc && getAccountBalanceCents(state, `npc:${npc.id}`) >= rewardCents) {
+    return `npc:${npc.id}`;
+  }
+
+  // Named simulated issuer exists but none of their real accounts can fund the contract
+  if (npc || org) {
+    return null;
+  }
+
+  // Only truly untracked external civic clients may draw from external_consumer_sector
+  return 'external_consumer_sector';
 }
 
 export interface ContractProposal {
@@ -53,6 +107,8 @@ export function getAvailableContractForNpc(
   const issuerName = `${npc.firstName} ${npc.lastName}`;
   const hoodName = state.neighborhoods[npc.neighborhoodId]?.name ?? 'Chicago';
 
+  let proposal: ContractProposal | null = null;
+
   if (npc.roleCategory === 'broker' || npc.roleCategory === 'business_owner') {
     // Grounded commodity delivery contract priced at a realistic 25-32% premium over live spot
     const commOptions: CommodityId[] =
@@ -65,7 +121,7 @@ export function getAvailableContractForNpc(
     const isRestricted = comm.isRestricted;
     const rewardCents = ensureIntCents(comm.currentPriceCents * qty * (isRestricted ? 1.38 : 1.28));
 
-    return {
+    proposal = {
       issuerNpcId: npc.id,
       issuerName,
       organizationId: npc.organizationId,
@@ -81,12 +137,10 @@ export function getAvailableContractForNpc(
       trustReward: 10,
       durationDays: 3,
     };
-  }
-
-  if (npc.roleCategory === 'family_member') {
+  } else if (npc.roleCategory === 'family_member') {
     const isHigh = npc.rank === 'Boss' || npc.rank === 'Underboss' || npc.rank === 'Caporegime';
     const rewardCents = isHigh ? 48000 : 28000;
-    return {
+    proposal = {
       issuerNpcId: npc.id,
       issuerName,
       organizationId: npc.organizationId,
@@ -100,10 +154,8 @@ export function getAvailableContractForNpc(
       trustReward: 12,
       durationDays: 2,
     };
-  }
-
-  if (npc.roleCategory === 'lawyer') {
-    return {
+  } else if (npc.roleCategory === 'lawyer') {
+    proposal = {
       issuerNpcId: npc.id,
       issuerName,
       organizationId: null,
@@ -119,7 +171,12 @@ export function getAvailableContractForNpc(
     };
   }
 
-  return null;
+  if (!proposal) return null;
+  // Do not propose contracts the issuer cannot currently fund
+  if (!resolveContractPayerAccount(state, proposal.issuerNpcId, proposal.organizationId, proposal.rewardCents)) {
+    return null;
+  }
+  return proposal;
 }
 
 /**
@@ -211,8 +268,12 @@ export function completeContract(
 
   let hoursSpent = 2;
 
+  // 1. Validate ALL preconditions BEFORE mutating inventory, fatigue, skills, reputation, or promises!
   if (contract.kind === 'deliver_commodity' && contract.commodityId && contract.requiredQty) {
     const comm = state.market[contract.commodityId];
+    if (!comm) {
+      return { ok: false, message: 'Contract commodity is invalid.', hoursSpent: 0 };
+    }
     const owned = state.inventory
       .filter((l) => l.commodityId === contract.commodityId)
       .reduce((sum, l) => sum + l.quantity, 0);
@@ -224,55 +285,44 @@ export function completeContract(
         hoursSpent: 0,
       };
     }
-
-    // Consume real inventory lots
-    let rem = contract.requiredQty;
-    for (let i = state.inventory.length - 1; i >= 0 && rem > 0; i--) {
-      if (state.inventory[i].commodityId !== contract.commodityId) continue;
-      const take = Math.min(state.inventory[i].quantity, rem);
-      state.inventory[i].quantity -= take;
-      rem -= take;
-      if (state.inventory[i].quantity <= 0) state.inventory.splice(i, 1);
-    }
-
-    comm.availableSupply = Math.min(360, comm.availableSupply + contract.requiredQty);
-    awardSkillExperience(state, 'organization', 1.6);
-    awardSkillExperience(state, 'negotiation', 1.2);
   } else if (contract.kind === 'collect_marker') {
     if (state.player.fatigue >= 82) {
-      return { ok: false, message: 'Too fatigued to handle a collection run safely. Rest first.', hoursSpent: 0 };
+      return {
+        ok: false,
+        message: 'Too fatigued to handle a collection run safely. Rest first.',
+        hoursSpent: 0,
+      };
     }
     hoursSpent = 4;
-    state.player.fatigue = clamp(state.player.fatigue + 18, 0, 100);
-    state.player.stress = clamp(state.player.stress + 8, 0, 100);
-    awardSkillExperience(state, 'negotiation', 1.8);
-    awardSkillExperience(state, 'observation', 1.4);
   } else {
     if (state.player.fatigue >= 84) {
-      return { ok: false, message: 'Too tired to audit filings accurately. Rest first.', hoursSpent: 0 };
+      return {
+        ok: false,
+        message: 'Too tired to audit filings accurately. Rest first.',
+        hoursSpent: 0,
+      };
     }
     hoursSpent = 4;
-    state.player.fatigue = clamp(state.player.fatigue + 14, 0, 100);
-    awardSkillExperience(state, 'accounting', 2.0);
-    awardSkillExperience(state, 'legal', 1.6);
   }
 
-  // Route payout from real issuer organization/NPC account (or explicit external client escrow if unaffiliated/short)
-  let payerAccount: FinancialAccountId = 'external_consumer_sector';
-  if (
-    contract.organizationId &&
-    state.organizations[contract.organizationId] &&
-    getAccountBalanceCents(state, `org:${contract.organizationId}`) >= contract.rewardCents
-  ) {
-    payerAccount = `org:${contract.organizationId}`;
-  } else if (
-    state.npcs[contract.issuerNpcId] &&
-    getAccountBalanceCents(state, `npc:${contract.issuerNpcId}`) >= contract.rewardCents
-  ) {
-    payerAccount = `npc:${contract.issuerNpcId}`;
+  // 2. Verify real issuer funding account (NO silent external_consumer_sector fallback for named issuers!)
+  const payerAccount = resolveContractPayerAccount(
+    state,
+    contract.issuerNpcId,
+    contract.organizationId,
+    contract.rewardCents
+  );
+  if (!payerAccount) {
+    return {
+      ok: false,
+      message: `${contract.issuerName} lacks funds to settle the ${formatCents(contract.rewardCents)} contract payout right now. Your goods and energy were untouched.`,
+      hoursSpent: 0,
+    };
   }
 
+  // 3. Execute atomic payment FIRST; if payment fails, ZERO player state is mutated!
   const tx = executeTransfer(state, {
+    txId: `contract_settle_${contract.id}`,
     sourceAccount: payerAccount,
     destinationAccount: 'player_cash',
     amountCents: contract.rewardCents,
@@ -283,7 +333,60 @@ export function completeContract(
     description: `Contract settled: ${contract.title}`,
   });
   if (!tx.ok) {
-    return { ok: false, message: tx.reason ?? 'Contract issuer could not fund payout.', hoursSpent: 0 };
+    return {
+      ok: false,
+      message: tx.reason ?? 'Contract issuer could not fund payout.',
+      hoursSpent: 0,
+    };
+  }
+
+  // 4. Only after verified settlement: transfer inventory, apply fatigue/skills/reputation, and close contract
+  if (contract.kind === 'deliver_commodity' && contract.commodityId && contract.requiredQty) {
+    const comm = state.market[contract.commodityId];
+    let rem = contract.requiredQty;
+    for (let i = state.inventory.length - 1; i >= 0 && rem > 0; i--) {
+      if (state.inventory[i].commodityId !== contract.commodityId) continue;
+      const take = Math.min(state.inventory[i].quantity, rem);
+      state.inventory[i].quantity -= take;
+      rem -= take;
+      if (state.inventory[i].quantity <= 0) state.inventory.splice(i, 1);
+    }
+
+    // Store delivered goods in issuer's property/business storage if room exists, else finite market
+    const issuerNpc = state.npcs[contract.issuerNpcId];
+    const destProp = issuerNpc?.workPropertyId ? state.properties[issuerNpc.workPropertyId] : null;
+    const destBiz = destProp?.businessId ? state.businesses[destProp.businessId] : null;
+    if (
+      destProp &&
+      getPropertyAvailableReceiveCapacity(state, destProp, contract.commodityId) >=
+        contract.requiredQty
+    ) {
+      if (destBiz && destBiz.inputCommodityId === contract.commodityId) {
+        destBiz.inputStock += contract.requiredQty;
+      } else {
+        if (!destProp.merchandiseStock) destProp.merchandiseStock = {};
+        destProp.merchandiseStock[contract.commodityId] =
+          (destProp.merchandiseStock[contract.commodityId] ?? 0) + contract.requiredQty;
+      }
+      syncPropertyStorageUsed(state, destProp);
+    } else {
+      comm.availableSupply = Math.min(
+        comm.storageCapacity ?? 360,
+        comm.availableSupply + contract.requiredQty
+      );
+    }
+
+    awardSkillExperience(state, 'organization', 1.6);
+    awardSkillExperience(state, 'negotiation', 1.2);
+  } else if (contract.kind === 'collect_marker') {
+    state.player.fatigue = clamp(state.player.fatigue + 18, 0, 100);
+    state.player.stress = clamp(state.player.stress + 8, 0, 100);
+    awardSkillExperience(state, 'negotiation', 1.8);
+    awardSkillExperience(state, 'observation', 1.4);
+  } else {
+    state.player.fatigue = clamp(state.player.fatigue + 14, 0, 100);
+    awardSkillExperience(state, 'accounting', 2.0);
+    awardSkillExperience(state, 'legal', 1.6);
   }
 
   contract.status = 'completed';

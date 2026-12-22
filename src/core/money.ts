@@ -23,11 +23,37 @@ import type {
   NeighborhoodId,
   ObligationBreakdown,
   ObligationLineItem,
+  Property,
   PurchaseForecast,
   TradePreview,
   TransactionCategory,
   WorldState,
 } from './types';
+
+type TimeAdvanceHandler = (state: WorldState, minutes: number) => void;
+let registeredTimeAdvancer: TimeAdvanceHandler | null = null;
+
+export function registerTimeAdvancer(handler: TimeAdvanceHandler): void {
+  registeredTimeAdvancer = handler;
+}
+
+export function advanceTradeClockMinutes(state: WorldState, minutes: number): void {
+  const safe = Math.max(0, Math.floor(minutes));
+  if (safe <= 0) return;
+  if (registeredTimeAdvancer) {
+    registeredTimeAdvancer(state, safe);
+    return;
+  }
+  state.totalMinutesElapsed += safe;
+  const totalDayMins = state.hour * 60 + state.minute + safe;
+  const dayRoll = Math.floor(totalDayMins / 1440);
+  const remMins = totalDayMins % 1440;
+  state.hour = Math.floor(remMins / 60);
+  state.minute = remMins % 60;
+  if (dayRoll > 0) {
+    state.day += dayRoll;
+  }
+}
 
 const EXTERNAL_SECTORS: ReadonlySet<string> = new Set<ExternalSectorAccountId>([
   'external_consumer_sector',
@@ -511,14 +537,213 @@ export function resolveOwnerAccountId(
   ownerId: string | null | undefined,
   fallback: ExternalSectorAccountId = 'external_landlords'
 ): FinancialAccountId {
-  if (!ownerId || ownerId === 'city_chicago' || ownerId === 'system_landlord') {
+  if (!ownerId || ownerId === 'city_chicago') {
     return fallback;
   }
-  if (ownerId === 'player') return 'player_cash';
+  if (ownerId === 'system_landlord') {
+    return 'external_landlords';
+  }
+  if (isExternalAccount(ownerId as FinancialAccountId)) {
+    return normalizeAccountId(ownerId as FinancialAccountId);
+  }
+  if (ownerId === 'player' || ownerId === 'player_cash') return 'player_cash';
+  if (ownerId === 'player_bank') return 'player_bank';
+  if (ownerId === 'player_business_funds') return 'player_business_funds';
+  if (
+    ownerId.startsWith('npc:') ||
+    ownerId.startsWith('biz:') ||
+    ownerId.startsWith('org:') ||
+    ownerId.startsWith('market:')
+  ) {
+    return ownerId as FinancialAccountId;
+  }
   if (state.npcs[ownerId]) return `npc:${ownerId}`;
   if (state.organizations[ownerId]) return `org:${ownerId}`;
   if (state.businesses[ownerId]) return `biz:${ownerId}`;
   return fallback;
+}
+
+export function resolveCreditorEntityFromAccount(
+  state: WorldState,
+  accountId: FinancialAccountId,
+  fallbackId: string,
+  fallbackName: string
+): {
+  creditorId: string;
+  creditorName: string;
+  creditorAccountId: FinancialAccountId;
+} {
+  const normalized = normalizeAccountId(accountId);
+  if (normalized.startsWith('biz:')) {
+    const biz = state.businesses[normalized.slice(4)];
+    return {
+      creditorId: biz?.id ?? fallbackId,
+      creditorName: biz?.name ?? fallbackName,
+      creditorAccountId: normalized,
+    };
+  }
+  if (normalized.startsWith('org:')) {
+    const org = state.organizations[normalized.slice(4)];
+    return {
+      creditorId: org?.id ?? fallbackId,
+      creditorName: org?.name ?? fallbackName,
+      creditorAccountId: normalized,
+    };
+  }
+  if (normalized.startsWith('npc:')) {
+    const npc = state.npcs[normalized.slice(4)];
+    return {
+      creditorId: npc?.id ?? fallbackId,
+      creditorName: npc ? `${npc.firstName} ${npc.lastName}` : fallbackName,
+      creditorAccountId: normalized,
+    };
+  }
+  if (isExternalAccount(normalized)) {
+    return {
+      creditorId: normalized,
+      creditorName: fallbackName,
+      creditorAccountId: normalized,
+    };
+  }
+  return {
+    creditorId: fallbackId,
+    creditorName: fallbackName,
+    creditorAccountId: normalized,
+  };
+}
+
+export function resolveDebtCreditorAccountId(
+  state: WorldState,
+  debt: DebtRecord
+): FinancialAccountId {
+  if (debt.creditorAccountId) {
+    return normalizeAccountId(debt.creditorAccountId);
+  }
+  const fallback: ExternalSectorAccountId =
+    debt.obligationType === 'rent_arrears' || debt.obligationType === 'business_rent'
+      ? 'external_landlords'
+      : debt.obligationType === 'living_arrears'
+        ? 'external_consumer_sector'
+        : debt.obligationType === 'business_payroll'
+          ? 'external_labor_market'
+          : 'external_wholesale_producers';
+  return resolveOwnerAccountId(state, debt.creditorId, fallback);
+}
+
+/**
+ * Settles a player obligation from liquid funds in deterministic order:
+ * player_cash first, then player_bank for any remaining balance.
+ * When both accounts contribute, executes an explicit bank_transfer sweep into cash
+ * followed by a single obligation transfer so ledger entries remain exact and non-duplicated.
+ */
+export function settleObligationFromLiquidFunds(
+  state: WorldState,
+  params: {
+    amountCents: number;
+    destinationAccount: FinancialAccountId;
+    category: TransactionCategory;
+    associatedEntityId: string;
+    associatedEntityName: string;
+    description: string;
+  }
+): {
+  paidCents: number;
+  unpaidCents: number;
+  paidFromCashCents: number;
+  paidFromBankCents: number;
+} {
+  const due = Math.max(0, ensureIntCents(params.amountCents));
+  if (due <= 0) {
+    return { paidCents: 0, unpaidCents: 0, paidFromCashCents: 0, paidFromBankCents: 0 };
+  }
+
+  const availCash = Math.max(0, ensureIntCents(state.accounts.player_cash));
+  const availBank = Math.max(0, ensureIntCents(state.accounts.player_bank));
+  const fromCash = Math.min(availCash, due);
+  const remainingAfterCash = due - fromCash;
+  const fromBank = Math.min(availBank, remainingAfterCash);
+  const totalPayable = fromCash + fromBank;
+
+  if (totalPayable <= 0) {
+    return { paidCents: 0, unpaidCents: due, paidFromCashCents: 0, paidFromBankCents: 0 };
+  }
+
+  if (fromCash > 0 && fromBank > 0) {
+    const sweep = executeTransfer(state, {
+      sourceAccount: 'player_bank',
+      destinationAccount: 'player_cash',
+      amountCents: fromBank,
+      category: 'bank_transfer',
+      associatedEntityId: 'bank_first_chicago',
+      associatedEntityName: 'First Continental Bank',
+      description: `Automatic bank sweep to settle ${params.associatedEntityName}`,
+    });
+    if (!sweep.ok) {
+      return { paidCents: 0, unpaidCents: due, paidFromCashCents: 0, paidFromBankCents: 0 };
+    }
+    const payTx = executeTransfer(state, {
+      sourceAccount: 'player_cash',
+      destinationAccount: params.destinationAccount,
+      amountCents: totalPayable,
+      category: params.category,
+      associatedEntityId: params.associatedEntityId,
+      associatedEntityName: params.associatedEntityName,
+      description: params.description,
+    });
+    if (!payTx.ok) {
+      return { paidCents: 0, unpaidCents: due, paidFromCashCents: 0, paidFromBankCents: 0 };
+    }
+  } else {
+    const paySource: FinancialAccountId = fromCash > 0 ? 'player_cash' : 'player_bank';
+    const payTx = executeTransfer(state, {
+      sourceAccount: paySource,
+      destinationAccount: params.destinationAccount,
+      amountCents: totalPayable,
+      category: params.category,
+      associatedEntityId: params.associatedEntityId,
+      associatedEntityName: params.associatedEntityName,
+      description: params.description,
+    });
+    if (!payTx.ok) {
+      return { paidCents: 0, unpaidCents: due, paidFromCashCents: 0, paidFromBankCents: 0 };
+    }
+  }
+
+  return {
+    paidCents: totalPayable,
+    unpaidCents: due - totalPayable,
+    paidFromCashCents: fromCash,
+    paidFromBankCents: fromBank,
+  };
+}
+
+export function getPropertyMerchandiseUnits(prop: Property): number {
+  if (!prop.merchandiseStock) return 0;
+  let total = 0;
+  for (const qty of Object.values(prop.merchandiseStock)) {
+    if (typeof qty === 'number' && qty > 0) total += qty;
+  }
+  return total;
+}
+
+export function syncPropertyStorageUsed(state: WorldState, prop: Property): number {
+  const linkedBiz = prop.businessId ? state.businesses[prop.businessId] : null;
+  const used = (linkedBiz ? Math.max(0, linkedBiz.inputStock) : 0) + getPropertyMerchandiseUnits(prop);
+  prop.storageUsed = used;
+  return used;
+}
+
+export function getPropertyAvailableReceiveCapacity(
+  state: WorldState,
+  prop: Property,
+  commodityId: CommodityId
+): number {
+  const linkedBiz = prop.businessId ? state.businesses[prop.businessId] : null;
+  if (linkedBiz && linkedBiz.inputCommodityId === commodityId) {
+    return Math.max(0, linkedBiz.storageCapacity - linkedBiz.inputStock);
+  }
+  const used = (linkedBiz ? Math.max(0, linkedBiz.inputStock) : 0) + getPropertyMerchandiseUnits(prop);
+  return Math.max(0, prop.storageCapacity - used);
 }
 
 /**
@@ -532,6 +757,8 @@ export function recordOrConsolidateArrears(
     debtorName: string;
     creditorId: string;
     creditorName: string;
+    creditorAccountId?: FinancialAccountId;
+    representativeNpcId?: string | null;
     obligationType: DebtObligationType;
     contractOrLeaseId: string;
     amountCents: number;
@@ -543,6 +770,20 @@ export function recordOrConsolidateArrears(
   }
 ): DebtRecord {
   const amount = ensureIntCents(params.amountCents);
+  const resolvedAccount =
+    params.creditorAccountId ??
+    resolveOwnerAccountId(
+      state,
+      params.creditorId,
+      params.obligationType === 'rent_arrears' || params.obligationType === 'business_rent'
+        ? 'external_landlords'
+        : params.obligationType === 'living_arrears'
+          ? 'external_consumer_sector'
+          : params.obligationType === 'business_payroll'
+            ? 'external_labor_market'
+            : 'external_wholesale_producers'
+    );
+
   const existing = state.debts.find(
     (d) =>
       d.status !== 'paid' &&
@@ -555,6 +796,7 @@ export function recordOrConsolidateArrears(
   if (existing) {
     existing.principalCents = ensureIntCents(existing.principalCents + amount);
     existing.remainingCents = ensureIntCents(existing.remainingCents + amount);
+    existing.creditorAccountId = existing.creditorAccountId ?? resolvedAccount;
     existing.mostRecentDueDay = params.dueDay;
     existing.dueDay = Math.min(existing.dueDay, params.dueDay);
     existing.missedPayments += 1;
@@ -568,6 +810,8 @@ export function recordOrConsolidateArrears(
     id: `debt_${params.obligationType}_${state.day}_${state.debts.length + 1}`,
     creditorId: params.creditorId,
     creditorName: params.creditorName,
+    creditorAccountId: resolvedAccount,
+    representativeNpcId: params.representativeNpcId ?? null,
     debtorId: params.debtorId,
     debtorName: params.debtorName,
     obligationType: params.obligationType,
@@ -763,19 +1007,28 @@ export function buildPurchaseForecast(
   requiredStorageUnits: number
 ): PurchaseForecast {
   const cash = state.accounts.player_cash;
+  const bank = state.accounts.player_bank;
+  const combinedLiquid = cash + bank;
   const obligations = getUpcomingObligations(state);
   const cost = ensureIntCents(purchaseCostCents);
   const projected = cash - obligations.totalCents - cost;
+  const projectedCombined = combinedLiquid - obligations.totalCents - cost;
   const availStorage = getPlayerAvailableStorageUnits(state);
 
   const warnings: string[] = [];
   if (cash < cost) {
     warnings.push(`Insufficient cash on hand (short ${formatMoney(cost - cash)}).`);
+  } else if (projectedCombined < 0) {
+    warnings.push(
+      `Combined cash & bank after purchase (${formatMoney(combinedLiquid - cost)}) is ${formatMoney(
+        Math.abs(projectedCombined)
+      )} short of upcoming obligations (${formatMoney(obligations.totalCents)}: ${obligations.label}).`
+    );
   } else if (projected < 0) {
     warnings.push(
-      `Cash after purchase (${formatMoney(cash - cost)}) is ${formatMoney(
-        Math.abs(projected)
-      )} short of upcoming obligations (${formatMoney(obligations.totalCents)}: ${obligations.label}).`
+      `Cash after purchase (${formatMoney(cash - cost)}) is below upcoming obligations (${formatMoney(
+        obligations.totalCents
+      )}); remainder (${formatMoney(Math.abs(projected))}) will draw from bank balance (${formatMoney(bank)}).`
     );
   }
   if (requiredStorageUnits > availStorage) {
@@ -786,11 +1039,14 @@ export function buildPurchaseForecast(
 
   return {
     cashOnHandCents: cash,
+    bankBalanceCents: bank,
+    combinedLiquidCents: combinedLiquid,
     upcomingObligationsCents: obligations.totalCents,
     obligationLabel: obligations.label,
     obligationBreakdown: obligations.breakdown,
     purchaseCostCents: cost,
     projectedBalanceCents: projected,
+    projectedCombinedLiquidCents: projectedCombined,
     availableStorageUnits: availStorage,
     requiredStorageUnits,
     canAffordCash: cash >= cost,
@@ -892,10 +1148,16 @@ export function buildTradePreview(
       : getAccountBalanceCents(state, buyerAcct);
     counterpartyAvailableUnits = prop?.activeOffer ? prop.activeOffer.quantityAvailable : qty;
 
+    const buyerRoom = prop
+      ? getPropertyAvailableReceiveCapacity(state, prop, params.commodityId)
+      : Math.max(0, (commodity.storageCapacity ?? 240) - commodity.availableSupply);
+
     if (qty > totalOwned) {
       blockingReason = `You only hold ${totalOwned} units in inventory.`;
     } else if (prop?.activeOffer && qty > prop.activeOffer.quantityAvailable) {
       blockingReason = `Buyer only needs ${prop.activeOffer.quantityAvailable} units.`;
+    } else if (qty > buyerRoom) {
+      blockingReason = `${prop ? prop.name : 'Buyer'} only has storage room for ${buyerRoom} more unit(s).`;
     } else if (counterpartyBudgetCents !== null && counterpartyBudgetCents < totalAmountCents) {
       blockingReason = `Buyer lacks funds (budget ${formatMoney(counterpartyBudgetCents)}).`;
     }

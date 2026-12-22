@@ -21,13 +21,17 @@ import {
   getMarketBuyQuoteCents,
   getMarketSellQuoteCents,
   getPlayerStorageSummary,
+  getPropertyAvailableReceiveCapacity,
   getTradeHandlingMinutes,
   isExternalAccount,
   reconcilePlayerDebtAccount,
   recordOrConsolidateArrears,
   recordTransaction,
+  resolveCreditorEntityFromAccount,
+  resolveDebtCreditorAccountId,
   resolveOwnerAccountId,
   syncPlayerBusinessFundsAccount,
+  syncPropertyStorageUsed,
 } from './money';
 import { SeededRNG } from './rng';
 import type {
@@ -204,6 +208,7 @@ export function buyCommodity(
     unitPriceCents: number;
     sellerId: string;
     sellerName: string;
+    brokerNpcId?: string | null;
     propertyId: string;
     counterpartyAccountId?: FinancialAccountId;
     isUnderground?: boolean;
@@ -211,10 +216,13 @@ export function buyCommodity(
     onCredit?: boolean;
     creditDueDays?: number;
     txId?: string;
+    expectedOfferId?: string;
     expectedOfferVersion?: number;
     expectedUnitPriceCents?: number;
+    allowNegotiatedPriceOverride?: boolean;
+    requirePropertyOffer?: boolean;
   }
-): { ok: boolean; message: string; handlingMinutes?: number } {
+): { ok: boolean; message: string; handlingMinutes?: number; txId?: string } {
   if (state.prison.isImprisoned) {
     return { ok: false, message: 'Cannot execute commodity purchases while imprisoned.' };
   }
@@ -226,44 +234,71 @@ export function buyCommodity(
   if (!comm) return { ok: false, message: 'Unknown commodity.' };
 
   const prop = state.properties[params.propertyId];
-  const isPropertyOfferTrade = Boolean(
-    prop?.activeOffer &&
-      prop.activeOffer.side === 'sell_to_player' &&
-      prop.activeOffer.commodityId === params.commodityId
-  );
+  const linkedBiz = prop?.businessId ? state.businesses[prop.businessId] : null;
   const isSpotMarketTrade =
     params.propertyId === 'spot_market' || params.sellerId === 'spot_market';
 
-  // Stale offer / price / quantity validation when buying against a property offer
-  if (prop && !isSpotMarketTrade && params.expectedOfferVersion !== undefined) {
+  if (linkedBiz && !linkedBiz.isOpen) {
+    return { ok: false, message: `${linkedBiz.name} is closed and cannot fulfill orders.` };
+  }
+
+  const mustValidatePropertyOffer =
+    Boolean(params.requirePropertyOffer) ||
+    params.expectedOfferId !== undefined ||
+    params.expectedOfferVersion !== undefined ||
+    Boolean(prop && !isSpotMarketTrade);
+
+  if (mustValidatePropertyOffer && !isSpotMarketTrade) {
+    if (!prop) {
+      return { ok: false, message: 'Offer location is no longer valid (stale offer rejected).' };
+    }
     const offer = prop.activeOffer;
     if (!offer || offer.side !== 'sell_to_player' || offer.commodityId !== params.commodityId) {
-      return { ok: false, message: 'Offer is no longer available (stale offer rejected).' };
+      return { ok: false, message: 'Offer is no longer available (exhausted or replaced).' };
     }
-    if ((offer.offerVersion ?? 1) !== params.expectedOfferVersion) {
+    if (params.expectedOfferId !== undefined && offer.id !== params.expectedOfferId) {
+      return { ok: false, message: 'Original offer has been replaced (stale offer rejected).' };
+    }
+    if (
+      params.expectedOfferVersion !== undefined &&
+      (offer.offerVersion ?? 1) !== params.expectedOfferVersion
+    ) {
       return { ok: false, message: 'Offer terms changed before confirmation (stale offer rejected).' };
     }
     if (offer.expiresDay < state.day) {
       return { ok: false, message: 'Offer has expired.' };
     }
-  }
-
-  if (isPropertyOfferTrade && prop?.activeOffer) {
-    if (prop.activeOffer.expiresDay < state.day) {
-      return { ok: false, message: 'This property offer has expired.' };
-    }
-    if (qty > prop.activeOffer.quantityAvailable) {
+    if (qty > offer.quantityAvailable) {
       comm.attemptedDemand = (comm.attemptedDemand ?? 0) + qty;
       return {
         ok: false,
-        message: `Seller only has ${prop.activeOffer.quantityAvailable} ${comm.unitLabel}(s) available.`,
+        message: `Seller only has ${offer.quantityAvailable} ${comm.unitLabel}(s) available.`,
       };
     }
     if (
+      !params.allowNegotiatedPriceOverride &&
       params.expectedUnitPriceCents !== undefined &&
-      prop.activeOffer.unitPriceCents !== ensureIntCents(params.expectedUnitPriceCents)
+      offer.unitPriceCents !== ensureIntCents(params.expectedUnitPriceCents)
     ) {
       return { ok: false, message: 'Quoted price changed before confirmation.' };
+    }
+
+    // Verify real physical property/business stock backing the offer
+    if (offer.stockSource === 'business_input' && linkedBiz) {
+      if (linkedBiz.inputStock < qty) {
+        return {
+          ok: false,
+          message: `${linkedBiz.name} only has ${linkedBiz.inputStock} ${comm.unitLabel}(s) physically on hand.`,
+        };
+      }
+    } else {
+      const propStock = prop.merchandiseStock?.[params.commodityId] ?? 0;
+      if (propStock < qty) {
+        return {
+          ok: false,
+          message: `${prop.name} only has ${propStock} ${comm.unitLabel}(s) physically on hand.`,
+        };
+      }
     }
   } else if (isSpotMarketTrade) {
     if (qty > comm.availableSupply) {
@@ -275,6 +310,7 @@ export function buyCommodity(
     }
     const liveAsk = getMarketSellQuoteCents(state, params.commodityId);
     if (
+      !params.allowNegotiatedPriceOverride &&
       params.expectedUnitPriceCents !== undefined &&
       Math.abs(liveAsk - ensureIntCents(params.expectedUnitPriceCents)) > 0
     ) {
@@ -300,20 +336,53 @@ export function buyCommodity(
     };
   }
 
-  // Resolve real recipient account
+  // Resolve real recipient account (authoritative business/org/NPC/market account)
   const sellerAccount: FinancialAccountId = isSpotMarketTrade
     ? `market:${params.commodityId}`
     : params.counterpartyAccountId ??
       prop?.activeOffer?.counterpartyAccountId ??
-      resolveOwnerAccountId(state, params.sellerId, `market:${params.commodityId}` as unknown as 'external_consumer_sector');
+      (linkedBiz ? `biz:${linkedBiz.id}` : undefined) ??
+      resolveOwnerAccountId(state, prop?.ownerId ?? params.sellerId, 'external_wholesale_producers');
+
+  const creditorEntity = resolveCreditorEntityFromAccount(
+    state,
+    sellerAccount,
+    params.sellerId,
+    params.sellerName
+  );
+  const representativeNpcId =
+    params.brokerNpcId ??
+    prop?.activeOffer?.brokerNpcId ??
+    (state.npcs[params.sellerId] ? params.sellerId : null);
+
+  let executedTxId: string | undefined;
 
   if (params.onCredit) {
     const dueDay = state.day + (params.creditDueDays ?? 7);
     const leaseId = `trade_credit_${params.commodityId}_${state.day}_${state.debts.length + 1}`;
+    const memoTx = recordTransaction(state, {
+      txId: params.txId,
+      sourceAccount: creditorEntity.creditorAccountId,
+      destinationAccount: 'player_debts',
+      amountCents: totalCost,
+      category: 'credit_issued',
+      associatedEntityId: creditorEntity.creditorId,
+      associatedEntityName: creditorEntity.creditorName,
+      contractOrEventId: leaseId,
+      description: `Trade credit extended by ${creditorEntity.creditorName} for ${qty}x ${comm.name}`,
+      allowOverdraft: true,
+    });
+    if (!memoTx.ok) {
+      return { ok: false, message: memoTx.error ?? 'Duplicate or invalid credit order.' };
+    }
+    executedTxId = memoTx.entry?.txId;
     state.debts.push({
       id: `debt_trade_${state.day}_${state.debts.length + 1}`,
-      creditorId: params.sellerId,
-      creditorName: params.sellerName,
+      creditorId: creditorEntity.creditorId,
+      creditorName: creditorEntity.creditorName,
+      creditorAccountId: creditorEntity.creditorAccountId,
+      representativeNpcId,
+      associatedTransactionId: executedTxId ?? null,
       debtorId: 'player',
       debtorName: `${state.player.firstName} ${state.player.lastName}`,
       obligationType: 'trade_credit',
@@ -334,39 +403,23 @@ export function buyCommodity(
       enforcementStage: 'current',
       status: 'active',
     });
-    const memoTx = recordTransaction(state, {
-      txId: params.txId,
-      sourceAccount: sellerAccount,
-      destinationAccount: 'player_debts',
-      amountCents: totalCost,
-      category: 'credit_issued',
-      associatedEntityId: params.sellerId,
-      associatedEntityName: params.sellerName,
-      contractOrEventId: leaseId,
-      description: `Trade credit extended for ${qty}x ${comm.name}`,
-      allowOverdraft: true,
-    });
-    if (!memoTx.ok) {
-      state.debts.pop();
-      reconcilePlayerDebtAccount(state);
-      return { ok: false, message: memoTx.error ?? 'Duplicate or invalid credit order.' };
-    }
     reconcilePlayerDebtAccount(state);
   } else {
     const tx = executeTransfer(state, {
       txId: params.txId,
       sourceAccount: 'player_cash',
-      destinationAccount: sellerAccount,
+      destinationAccount: creditorEntity.creditorAccountId,
       amountCents: totalCost,
       category: 'trade_purchase',
-      associatedEntityId: params.sellerId,
-      associatedEntityName: params.sellerName,
+      associatedEntityId: creditorEntity.creditorId,
+      associatedEntityName: creditorEntity.creditorName,
       contractOrEventId: prop?.activeOffer?.id ?? null,
       description: `Purchased ${qty} ${comm.unitLabel}(s) of ${comm.name} @ ${formatCents(unitPrice)}`,
     });
     if (!tx.ok) {
       return { ok: false, message: tx.reason ?? 'Unable to complete purchase.' };
     }
+    executedTxId = tx.entry?.txId;
   }
 
   // Add to inventory (merge if same commodity & location)
@@ -387,12 +440,26 @@ export function buyCommodity(
     });
   }
 
-  // Update real finite inventory & completed demand
-  if (isPropertyOfferTrade && prop?.activeOffer) {
-    prop.activeOffer.quantityAvailable = Math.max(0, prop.activeOffer.quantityAvailable - qty);
-    if (prop.activeOffer.quantityAvailable === 0) {
+  // Update real finite inventory & completed demand (strict conservation)
+  if (!isSpotMarketTrade && prop?.activeOffer) {
+    const offer = prop.activeOffer;
+    if (offer.stockSource === 'business_input' && linkedBiz) {
+      linkedBiz.inputStock = Math.max(0, linkedBiz.inputStock - qty);
+    } else {
+      if (!prop.merchandiseStock) prop.merchandiseStock = {};
+      const currentMerch = prop.merchandiseStock[params.commodityId] ?? 0;
+      const nextMerch = Math.max(0, currentMerch - qty);
+      if (nextMerch === 0) {
+        delete prop.merchandiseStock[params.commodityId];
+      } else {
+        prop.merchandiseStock[params.commodityId] = nextMerch;
+      }
+    }
+    offer.quantityAvailable = Math.max(0, offer.quantityAvailable - qty);
+    if (offer.quantityAvailable === 0) {
       prop.activeOffer = null;
     }
+    syncPropertyStorageUsed(state, prop);
     comm.recentDemand = (comm.recentDemand ?? 0) + qty;
   } else {
     comm.availableSupply = Math.max(0, comm.availableSupply - qty);
@@ -417,8 +484,9 @@ export function buyCommodity(
 
   return {
     ok: true,
-    message: `Acquired ${qty} ${comm.unitLabel}(s) of ${comm.name} for ${formatCents(totalCost)}${params.onCredit ? ' on credit' : ''}.`,
+    message: `Acquired ${qty} ${comm.unitLabel}(s) of ${comm.name} for ${formatCents(totalCost)}${params.onCredit ? ` on credit from ${creditorEntity.creditorName}` : ''}.`,
     handlingMinutes,
+    txId: executedTxId,
   };
 }
 
@@ -439,10 +507,13 @@ export function sellCommodity(
     isUnderground?: boolean;
     heatImpact?: number;
     txId?: string;
+    expectedOfferId?: string;
     expectedOfferVersion?: number;
     expectedUnitPriceCents?: number;
+    allowNegotiatedPriceOverride?: boolean;
+    requirePropertyOffer?: boolean;
   }
-): { ok: boolean; message: string; profitCents?: number; handlingMinutes?: number } {
+): { ok: boolean; message: string; profitCents?: number; handlingMinutes?: number; txId?: string } {
   if (state.prison.isImprisoned) {
     return { ok: false, message: 'Cannot conduct street sales while imprisoned.' };
   }
@@ -462,21 +533,40 @@ export function sellCommodity(
   }
 
   const prop = params.propertyId ? state.properties[params.propertyId] : null;
+  const linkedBiz = prop?.businessId ? state.businesses[prop.businessId] : null;
   const isSpotMarketSale =
     !params.propertyId || params.propertyId === 'spot_market' || params.buyerId === 'spot_market';
+
+  if (linkedBiz && !linkedBiz.isOpen) {
+    return { ok: false, message: `${linkedBiz.name} is closed and not accepting deliveries.` };
+  }
+
+  const mustValidatePropertyOffer =
+    Boolean(params.requirePropertyOffer) ||
+    params.expectedOfferId !== undefined ||
+    params.expectedOfferVersion !== undefined;
   const isPropertyOfferSale = Boolean(
     prop?.activeOffer &&
       prop.activeOffer.side === 'buy_from_player' &&
       prop.activeOffer.commodityId === params.commodityId
   );
 
-  // Stale offer validation
-  if (prop && !isSpotMarketSale && params.expectedOfferVersion !== undefined) {
+  // Stale / exhausted / replaced offer validation
+  if (!isSpotMarketSale && mustValidatePropertyOffer) {
+    if (!prop) {
+      return { ok: false, message: 'Buyer location is no longer valid (stale offer rejected).' };
+    }
     const offer = prop.activeOffer;
     if (!offer || offer.side !== 'buy_from_player' || offer.commodityId !== params.commodityId) {
-      return { ok: false, message: 'Buyer offer is no longer available (stale offer rejected).' };
+      return { ok: false, message: 'Buyer offer is no longer available (exhausted or replaced).' };
     }
-    if ((offer.offerVersion ?? 1) !== params.expectedOfferVersion) {
+    if (params.expectedOfferId !== undefined && offer.id !== params.expectedOfferId) {
+      return { ok: false, message: 'Buyer offer has been replaced (stale offer rejected).' };
+    }
+    if (
+      params.expectedOfferVersion !== undefined &&
+      (offer.offerVersion ?? 1) !== params.expectedOfferVersion
+    ) {
       return { ok: false, message: 'Buyer offer changed before confirmation (stale offer rejected).' };
     }
     if (offer.expiresDay < state.day) {
@@ -495,6 +585,7 @@ export function sellCommodity(
       };
     }
     if (
+      !params.allowNegotiatedPriceOverride &&
       params.expectedUnitPriceCents !== undefined &&
       prop.activeOffer.unitPriceCents !== ensureIntCents(params.expectedUnitPriceCents)
     ) {
@@ -502,6 +593,7 @@ export function sellCommodity(
     }
   }
 
+  // Strict pre-payment buyer storage capacity validation (ZERO silent stock destruction!)
   if (isSpotMarketSale) {
     const maxCap = comm.storageCapacity ?? 240;
     if (comm.availableSupply + qty > maxCap) {
@@ -512,10 +604,19 @@ export function sellCommodity(
     }
     const liveBid = getMarketBuyQuoteCents(state, params.commodityId);
     if (
+      !params.allowNegotiatedPriceOverride &&
       params.expectedUnitPriceCents !== undefined &&
       Math.abs(liveBid - ensureIntCents(params.expectedUnitPriceCents)) > 0
     ) {
       return { ok: false, message: 'Market bid quote changed before confirmation.' };
+    }
+  } else if (prop) {
+    const availableRoom = getPropertyAvailableReceiveCapacity(state, prop, params.commodityId);
+    if (qty > availableRoom) {
+      return {
+        ok: false,
+        message: `${prop.name} cannot accept ${qty} ${comm.unitLabel}(s): only ${availableRoom} storage unit(s) free.`,
+      };
     }
   }
 
@@ -527,7 +628,8 @@ export function sellCommodity(
     ? `market:${params.commodityId}`
     : params.counterpartyAccountId ??
       prop?.activeOffer?.counterpartyAccountId ??
-      resolveOwnerAccountId(state, params.buyerId, 'external_consumer_sector');
+      (linkedBiz ? `biz:${linkedBiz.id}` : undefined) ??
+      resolveOwnerAccountId(state, prop?.ownerId ?? params.buyerId, 'external_consumer_sector');
 
   if (!isExternalAccount(buyerAccount)) {
     const buyerFunds = getAccountBalanceCents(state, buyerAccount);
@@ -539,15 +641,22 @@ export function sellCommodity(
     }
   }
 
+  const buyerEntity = resolveCreditorEntityFromAccount(
+    state,
+    buyerAccount,
+    params.buyerId,
+    params.buyerName
+  );
+
   // Execute atomic payment FIRST; if rejected (e.g. duplicate txId), inventory remains completely untouched!
   const tx = executeTransfer(state, {
     txId: params.txId,
-    sourceAccount: buyerAccount,
+    sourceAccount: buyerEntity.creditorAccountId,
     destinationAccount: 'player_cash',
     amountCents: revenue,
     category: 'trade_sale',
-    associatedEntityId: params.buyerId,
-    associatedEntityName: params.buyerName,
+    associatedEntityId: buyerEntity.creditorId,
+    associatedEntityName: buyerEntity.creditorName,
     contractOrEventId: prop?.activeOffer?.id ?? null,
     description: `Sold ${qty} ${comm.unitLabel}(s) of ${comm.name} @ ${formatCents(unitPrice)}`,
   });
@@ -572,12 +681,18 @@ export function sellCommodity(
 
   const profit = revenue - costBasisCents;
 
-  // Update real market supply/flow
+  // Transfer exact delivered units into buyer storage (strict conservation — NO Math.min clipping!)
   if (isSpotMarketSale) {
-    comm.availableSupply = Math.min(comm.storageCapacity ?? 240, comm.availableSupply + qty);
-  } else if (prop?.businessId && state.businesses[prop.businessId]?.inputCommodityId === params.commodityId) {
-    const buyerBiz = state.businesses[prop.businessId];
-    buyerBiz.inputStock = Math.min(buyerBiz.storageCapacity, buyerBiz.inputStock + qty);
+    comm.availableSupply += qty;
+  } else if (prop) {
+    if (linkedBiz && linkedBiz.inputCommodityId === params.commodityId) {
+      linkedBiz.inputStock += qty;
+    } else {
+      if (!prop.merchandiseStock) prop.merchandiseStock = {};
+      prop.merchandiseStock[params.commodityId] =
+        (prop.merchandiseStock[params.commodityId] ?? 0) + qty;
+    }
+    syncPropertyStorageUsed(state, prop);
   }
   comm.recentSupply = (comm.recentSupply ?? 0) + qty;
 
@@ -609,6 +724,7 @@ export function sellCommodity(
     message: `Sold ${qty} ${comm.unitLabel}(s) of ${comm.name} for ${formatCents(revenue)} (${profit >= 0 ? 'net +' : 'net '}${formatCents(profit)}).`,
     profitCents: profit,
     handlingMinutes,
+    txId: tx.entry?.txId,
   };
 }
 
@@ -720,16 +836,34 @@ export function workCurrentShift(state: WorldState): {
   const skillBonusCents = Math.round((emp.shiftWageCents * Math.min(25, Math.floor(skillVal / 4))) / 100);
   const totalWage = ensureIntCents(emp.shiftWageCents + skillBonusCents);
 
-  // Pay from actual employer business/org/NPC account if funded; otherwise explicit external_labor_market
-  let payerAccount: FinancialAccountId = 'external_labor_market';
-  if (linkedBiz && linkedBiz.operatingFundsCents >= totalWage) {
+  // Known employers (tracked businesses, organizations, or NPC owners) are strictly responsible
+  // for funding their own payroll — NEVER silently substitute unrelated external_labor_market money.
+  let payerAccount: FinancialAccountId;
+  let employerDisplayName = prop?.name ?? 'Employer';
+  if (linkedBiz) {
     payerAccount = `biz:${linkedBiz.id}`;
-  } else if (prop?.ownerId && prop.ownerId.startsWith('org_')) {
-    const org = state.organizations[prop.ownerId];
-    if (org && org.treasuryCents >= totalWage) payerAccount = `org:${org.id}`;
-  } else if (prop?.ownerId && prop.ownerId.startsWith('npc_')) {
-    const npc = state.npcs[prop.ownerId];
-    if (npc && npc.cashCents >= totalWage) payerAccount = `npc:${npc.id}`;
+    employerDisplayName = linkedBiz.name;
+  } else if (prop?.ownerId && state.organizations[prop.ownerId]) {
+    payerAccount = `org:${prop.ownerId}`;
+    employerDisplayName = state.organizations[prop.ownerId].name;
+  } else if (prop?.ownerId && state.npcs[prop.ownerId]) {
+    payerAccount = `npc:${prop.ownerId}`;
+    const ownerNpc = state.npcs[prop.ownerId];
+    employerDisplayName = `${ownerNpc.firstName} ${ownerNpc.lastName}`;
+  } else {
+    payerAccount = 'external_labor_market';
+  }
+
+  if (!isExternalAccount(payerAccount)) {
+    const employerBalance = getAccountBalanceCents(state, payerAccount);
+    if (employerBalance < totalWage) {
+      return {
+        ok: false,
+        message: `${employerDisplayName} cannot cover ${formatCents(totalWage)} shift payroll today (available funds: ${formatCents(employerBalance)}).`,
+        hoursWorked: 0,
+        wageCents: 0,
+      };
+    }
   }
 
   const tx = executeTransfer(state, {
@@ -1086,13 +1220,7 @@ export function repayDebt(
   const pay = Math.min(debt.remainingCents, ensureIntCents(amountCents));
   if (pay <= 0) return { ok: false, message: 'Payment must be positive.' };
 
-  const creditorAccount = resolveOwnerAccountId(
-    state,
-    debt.creditorId,
-    debt.obligationType === 'rent_arrears' || debt.obligationType === 'business_rent'
-      ? 'external_landlords'
-      : 'external_wholesale_producers'
-  );
+  const creditorAccount = resolveDebtCreditorAccountId(state, debt);
 
   const tx = executeTransfer(state, {
     sourceAccount: 'player_cash',
@@ -1123,7 +1251,8 @@ export function repayDebt(
   }
   reconcilePlayerDebtAccount(state);
 
-  const creditor = state.npcs[debt.creditorId];
+  const contactNpcId = debt.representativeNpcId ?? debt.creditorId;
+  const creditor = state.npcs[contactNpcId];
   if (creditor) {
     creditor.relationshipToPlayer.trust = Math.min(100, creditor.relationshipToPlayer.trust + 10);
     creditor.relationshipToPlayer.respect = Math.min(100, creditor.relationshipToPlayer.respect + 8);
@@ -1138,7 +1267,7 @@ export function repayDebt(
       id: `mem_debt_pay_${state.day}_${creditor.memories.length}`,
       day: state.day,
       category: 'deal_success',
-      summary: `Honored debt repayment of ${formatCents(pay)}.`,
+      summary: `Honored debt repayment of ${formatCents(pay)} to ${debt.creditorName}.`,
       emotionalImpact: 14,
       importance: 55,
       confidence: 100,
@@ -1628,6 +1757,7 @@ export function processDailyBusinesses(
             debtorName: `${state.player.firstName} ${state.player.lastName}`,
             creditorId: 'external_labor_market',
             creditorName: `${biz.name} Staff & Suppliers`,
+            creditorAccountId: 'external_labor_market',
             obligationType: 'business_payroll',
             contractOrLeaseId: `biz_payroll_${biz.id}`,
             amountCents: unpaidPayrollAndMaint,
@@ -1638,11 +1768,18 @@ export function processDailyBusinesses(
           });
         }
         if (unpaidRent > 0) {
+          const landlordEntity = resolveCreditorEntityFromAccount(
+            state,
+            landlordAccount,
+            landlordAccount,
+            `${biz.name} Property Carry / Landlord`
+          );
           recordOrConsolidateArrears(state, {
             debtorId: 'player',
             debtorName: `${state.player.firstName} ${state.player.lastName}`,
-            creditorId: landlordAccount,
-            creditorName: `${biz.name} Property Carry / Landlord`,
+            creditorId: landlordEntity.creditorId,
+            creditorName: landlordEntity.creditorName,
+            creditorAccountId: landlordEntity.creditorAccountId,
             obligationType: 'business_rent',
             contractOrLeaseId: `biz_rent_${biz.id}`,
             amountCents: unpaidRent,

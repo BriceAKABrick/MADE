@@ -484,7 +484,9 @@ export function PeopleScreen({
                   )}
 
                   {world.debts.some(
-                    (d) => d.status === 'active' && d.creditorId === selectedNpc.id
+                    (d) =>
+                      d.status === 'active' &&
+                      (d.creditorId === selectedNpc.id || d.representativeNpcId === selectedNpc.id)
                   ) && (
                     <button
                       type="button"

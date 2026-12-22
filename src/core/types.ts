@@ -257,6 +257,9 @@ export interface DebtRecord {
   id: string;
   creditorId: string;
   creditorName: string;
+  creditorAccountId?: FinancialAccountId;
+  representativeNpcId?: string | null;
+  associatedTransactionId?: string | null;
   debtorId: string;
   debtorName: string;
   obligationType?: DebtObligationType;
@@ -417,6 +420,7 @@ export interface TradeOffer {
   expiresDay: number;
   brokerNpcId: string;
   counterpartyAccountId?: FinancialAccountId;
+  stockSource?: 'business_input' | 'property_merchandise';
   isUnderground: boolean;
   heatImpact: number;
   note: string;
@@ -440,6 +444,7 @@ export interface Property {
   occupancyPct: number;
   storageCapacity: number;
   storageUsed: number;
+  merchandiseStock?: Partial<Record<CommodityId, number>>;
   imageKey: string;
   description: string;
   managerNpcId: string | null;
@@ -755,6 +760,14 @@ export interface NegotiationSession {
     | 'debt_extension';
   propertyId: string | null;
   commodityId: CommodityId | null;
+  offerId?: string | null;
+  offerVersion?: number | null;
+  counterpartyAccountId?: FinancialAccountId | null;
+  tradeDirection?: 'buy_from_counterparty' | 'sell_to_counterparty' | null;
+  expiresDay?: number | null;
+  settlementTxId?: string;
+  settled?: boolean;
+  handlingMinutes?: number;
   quantity: number;
   initialAskCents: number;
   currentOfferCents: number;
@@ -841,11 +854,14 @@ export interface WorldState {
 
 export interface PurchaseForecast {
   cashOnHandCents: number;
+  bankBalanceCents?: number;
+  combinedLiquidCents?: number;
   upcomingObligationsCents: number;
   obligationLabel: string;
   obligationBreakdown: ObligationBreakdown;
   purchaseCostCents: number;
   projectedBalanceCents: number;
+  projectedCombinedLiquidCents?: number;
   availableStorageUnits: number;
   requiredStorageUnits: number;
   canAffordCash: boolean;

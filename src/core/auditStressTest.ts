@@ -1,5 +1,5 @@
 /**
- * MADE Alpha 0.1.3 — Multi-Seed Economic Integrity Stress Test & Early-Game Validation Harness
+ * MADE Alpha 0.1.3a — Multi-Seed Economic Integrity Stress Test & Early-Game Validation Harness
  * Creates temporary in-memory worlds only (never touches localStorage or existing saves).
  * Run via: npx --yes tsx src/core/auditStressTest.ts
  */
@@ -75,6 +75,8 @@ interface SeedCheckpointSnapshot {
   playerLiquidCents: number;
   playerDebtsCents: number;
   activeDebtCount: number;
+  defaultedDebtCount: number;
+  totalOutstandingDebtCount: number;
   housingTier: string;
   evictedCount: number;
   npcCashTotalCents: number;
@@ -125,6 +127,8 @@ function runSeedSweep(seed: number): SeedCheckpointSnapshot[] {
       playerLiquidCents: world.accounts.player_cash + world.accounts.player_bank,
       playerDebtsCents: world.accounts.player_debts,
       activeDebtCount: world.debts.filter((d) => d.status === 'active').length,
+      defaultedDebtCount: world.debts.filter((d) => d.status === 'defaulted').length,
+      totalOutstandingDebtCount: world.debts.filter((d) => d.status !== 'paid' && d.remainingCents > 0).length,
       housingTier: world.player.housingTier ?? 'walkup_apartment',
       evictedCount: world.player.evictedCount ?? 0,
       npcCashTotalCents: npcCashArr.reduce((a, b) => a + b, 0),
@@ -174,6 +178,8 @@ function runOfflineCatchUpValidation() {
     housingTierAfterOffline: world.player.housingTier,
     pendingDecisionsCount: (world.pendingDecisions ?? []).filter((d) => !d.resolved).length,
     activeDebtCount: world.debts.filter((d) => d.status === 'active').length,
+    defaultedDebtCount: world.debts.filter((d) => d.status === 'defaulted').length,
+    totalOutstandingDebtCount: world.debts.filter((d) => d.status !== 'paid' && d.remainingCents > 0).length,
     totalDebtCents: world.accounts.player_debts,
     reconciliationDiffCents: rec.reconciliationDifferenceCents,
   };
@@ -250,27 +256,74 @@ function runEarlyGamePlaythroughValidation() {
     netDelta: formatCents(roundTripDelta),
   });
 
-  // 4. Legitimate profitable trade (buy discounted wholesale, sell to higher-bid buyer)
+  // 4. Legitimate profitable trade against a real active property wholesale offer & funded buyer
   const cashBeforeTrade = world.accounts.player_cash;
-  buyCommodity(world, {
-    commodityId: 'produce',
-    quantity: 4,
-    unitPriceCents: 3500,
-    sellerId: 'npc_romano_broker',
-    sellerName: 'Sal Bellomo',
-    counterpartyAccountId: 'npc:npc_romano_broker',
-    propertyId: 'prop_fulton_cold_storage',
-  });
-  sellCommodity(world, {
-    commodityId: 'produce',
-    quantity: 4,
-    unitPriceCents: 5200,
-    buyerId: 'npc_grocer_kowalski',
-    buyerName: 'Helena Kowalski',
-    counterpartyAccountId: 'npc:npc_grocer_kowalski',
-    propertyId: 'prop_halsted_grocer',
-  });
+  const sellOfferProp = Object.values(world.properties).find(
+    (p) =>
+      p.activeOffer &&
+      p.activeOffer.side === 'sell_to_player' &&
+      !p.activeOffer.isUnderground &&
+      p.activeOffer.quantityAvailable >= 2 &&
+      world.day <= p.activeOffer.expiresDay
+  );
+  let tradeExecuted = false;
+  if (sellOfferProp?.activeOffer) {
+    const offer = sellOfferProp.activeOffer;
+    const qty = Math.min(2, offer.quantityAvailable);
+    const buyRes = buyCommodity(world, {
+      commodityId: offer.commodityId,
+      quantity: qty,
+      unitPriceCents: offer.unitPriceCents,
+      expectedOfferId: offer.id,
+      expectedOfferVersion: offer.offerVersion ?? 1,
+      expectedUnitPriceCents: offer.unitPriceCents,
+      sellerId: offer.brokerNpcId,
+      sellerName: sellOfferProp.ownerName,
+      counterpartyAccountId: offer.counterpartyAccountId,
+      propertyId: sellOfferProp.id,
+    });
+    if (buyRes.ok) {
+      const buyerProp = Object.values(world.properties).find(
+        (p) =>
+          p.activeOffer &&
+          p.activeOffer.side === 'buy_from_player' &&
+          p.activeOffer.commodityId === offer.commodityId &&
+          p.activeOffer.quantityAvailable >= qty &&
+          world.day <= p.activeOffer.expiresDay
+      );
+      if (buyerProp?.activeOffer) {
+        const bOffer = buyerProp.activeOffer;
+        const sellRes = sellCommodity(world, {
+          commodityId: bOffer.commodityId,
+          quantity: qty,
+          unitPriceCents: bOffer.unitPriceCents,
+          expectedOfferId: bOffer.id,
+          expectedOfferVersion: bOffer.offerVersion ?? 1,
+          expectedUnitPriceCents: bOffer.unitPriceCents,
+          buyerId: bOffer.brokerNpcId,
+          buyerName: buyerProp.ownerName,
+          counterpartyAccountId: bOffer.counterpartyAccountId,
+          propertyId: buyerProp.id,
+        });
+        tradeExecuted = sellRes.ok;
+      } else {
+        const bidCents = getMarketBuyQuoteCents(world, offer.commodityId);
+        const sellRes = sellCommodity(world, {
+          commodityId: offer.commodityId,
+          quantity: qty,
+          unitPriceCents: bidCents,
+          expectedUnitPriceCents: bidCents,
+          buyerId: 'chicago_exchange',
+          buyerName: 'Chicago Spot Market',
+          counterpartyAccountId: `market:${offer.commodityId}`,
+          propertyId: 'spot_market',
+        });
+        tradeExecuted = sellRes.ok;
+      }
+    }
+  }
   checkpoint('4. Legitimate Wholesale-to-Buyer Trade', {
+    tradeExecuted,
     tradeProfit: formatCents(world.accounts.player_cash - cashBeforeTrade),
   });
 
@@ -350,7 +403,7 @@ function main() {
     allResults[seed] = runSeedSweep(seed);
   }
 
-  console.log('=== ALPHA 0.1.3 MULTI-SEED ECONOMIC STRESS TEST ===');
+  console.log('=== ALPHA 0.1.3a MULTI-SEED ECONOMIC STRESS TEST ===');
   console.log(JSON.stringify(allResults, null, 2));
 
   console.log('\n=== 14-DAY OFFLINE CATCH-UP VALIDATION ===');

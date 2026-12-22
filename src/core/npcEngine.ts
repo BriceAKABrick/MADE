@@ -6,12 +6,17 @@
 import { GAME_CONFIG, PROMOTION_REQUIREMENTS } from './config';
 import { awardSkillExperience, buyCommodity, sellCommodity } from './economy';
 import {
+  advanceTradeClockMinutes,
   ensureIntCents,
   executeTransfer,
   formatCents,
   getAccountBalanceCents,
   getMarketSellQuoteCents,
+  getPropertyAvailableReceiveCapacity,
   reconcilePlayerDebtAccount,
+  resolveCreditorEntityFromAccount,
+  resolveDebtCreditorAccountId,
+  syncPropertyStorageUsed,
 } from './money';
 import { SeededRNG } from './rng';
 import type {
@@ -23,6 +28,8 @@ import type {
   NPCMemory,
   WorldState,
 } from './types';
+
+let negotiationSequenceCounter = 1;
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -356,10 +363,53 @@ export function startNegotiation(
   if (!npc) return null;
 
   const rel = npc.relationshipToPlayer;
-  const qty = Math.max(1, params.quantity ?? 1);
-  const ask = ensureIntCents(params.basePriceCents);
-  const commName = params.commodityId ? state.market[params.commodityId]?.name : '';
+  let qty = Math.max(1, Math.floor(params.quantity ?? 1));
+  let ask = ensureIntCents(params.basePriceCents);
+  let propertyId = params.propertyId ?? null;
+  let commodityId = params.commodityId ?? null;
+  let offerId: string | null = null;
+  let offerVersion: number | null = null;
+  let counterpartyAccountId: FinancialAccountId | null = null;
+  let tradeDirection: NegotiationSession['tradeDirection'] = null;
+  let expiresDay: number | null = null;
+  let isUnderground = Boolean(params.isUnderground);
+  let heatImpact = params.heatImpact ?? 0;
 
+  if (params.kind === 'trade_buy' || params.kind === 'trade_sell') {
+    const resolvedPropertyId = propertyId ?? npc.workPropertyId;
+    const prop = resolvedPropertyId ? state.properties[resolvedPropertyId] : null;
+    const linkedBiz = prop?.businessId ? state.businesses[prop.businessId] : null;
+    if (!prop || (linkedBiz && !linkedBiz.isOpen)) {
+      return null;
+    }
+
+    const expectedSide = params.kind === 'trade_buy' ? 'sell_to_player' : 'buy_from_player';
+    const offer = prop.activeOffer;
+    if (
+      !offer ||
+      offer.side !== expectedSide ||
+      offer.expiresDay < state.day ||
+      offer.quantityAvailable < 1 ||
+      (commodityId && offer.commodityId !== commodityId)
+    ) {
+      return null;
+    }
+
+    propertyId = prop.id;
+    commodityId = offer.commodityId;
+    qty = Math.min(qty, offer.quantityAvailable);
+    if (ask <= 0) ask = ensureIntCents(offer.unitPriceCents);
+    offerId = offer.id;
+    offerVersion = offer.offerVersion ?? 1;
+    counterpartyAccountId = offer.counterpartyAccountId ?? null;
+    tradeDirection =
+      params.kind === 'trade_buy' ? 'buy_from_counterparty' : 'sell_to_counterparty';
+    expiresDay = offer.expiresDay;
+    isUnderground = offer.isUnderground;
+    heatImpact = offer.heatImpact;
+  }
+
+  const commName = commodityId ? state.market[commodityId]?.name : '';
   const mood = getRelationshipLabel(rel);
   const hasBadHistory = npc.failedDealsCount > 0 || rel.resentment > 25;
 
@@ -391,12 +441,23 @@ export function startNegotiation(
     openingLine = `"Sit down, ${state.player.firstName}. Let's talk straight and see if there's a deal here."`;
   }
 
+  const seq = negotiationSequenceCounter++;
+  const sessionId = `neg_${state.day}_${state.totalMinutesElapsed}_${seq}`;
+
   return {
-    id: `neg_${state.day}_${Date.now()}`,
+    id: sessionId,
     npcId: npc.id,
     kind: params.kind,
-    propertyId: params.propertyId ?? null,
-    commodityId: params.commodityId ?? null,
+    propertyId,
+    commodityId,
+    offerId,
+    offerVersion,
+    counterpartyAccountId,
+    tradeDirection,
+    expiresDay,
+    settlementTxId: `neg_settle_${sessionId}`,
+    settled: false,
+    handlingMinutes: 0,
     quantity: qty,
     initialAskCents: ask,
     currentOfferCents: ask,
@@ -406,8 +467,8 @@ export function startNegotiation(
     npcMoodLabel: mood,
     status: 'active',
     termsSummary,
-    isUnderground: Boolean(params.isUnderground),
-    heatImpact: params.heatImpact ?? 0,
+    isUnderground,
+    heatImpact,
   };
 }
 
@@ -421,21 +482,51 @@ export function evaluateNegotiationMove(
   session: NegotiationSession,
   action: 'accept' | 'counter' | 'request_credit' | 'walk_away',
   proposedUnitCents?: number
-): { session: NegotiationSession; outcomeMessage: string; completedTrade: boolean } {
+): {
+  session: NegotiationSession;
+  outcomeMessage: string;
+  completedTrade: boolean;
+  handlingMinutes?: number;
+} {
   const npc = state.npcs[session.npcId];
-  if (!npc || session.status !== 'active') {
-    return { session, outcomeMessage: 'Negotiation is already closed.', completedTrade: false };
+  if (!npc || session.status !== 'active' || session.settled) {
+    return {
+      session,
+      outcomeMessage: 'Negotiation is already closed.',
+      completedTrade: false,
+      handlingMinutes: 0,
+    };
+  }
+
+  const settlementTxId = session.settlementTxId ?? `neg_settle_${session.id}`;
+  if (state.economicFlowStats?.processedTxIds.includes(settlementTxId)) {
+    const closed: NegotiationSession = {
+      ...session,
+      status: 'accepted',
+      settled: true,
+    };
+    return {
+      session: closed,
+      outcomeMessage: 'Negotiation has already been settled (duplicate settlement rejected).',
+      completedTrade: false,
+      handlingMinutes: 0,
+    };
   }
 
   const rel = npc.relationshipToPlayer;
   const negSkill = state.player.skills.negotiation.value;
-  const next: NegotiationSession = { ...session };
+  const next: NegotiationSession = { ...session, settlementTxId };
 
   if (action === 'walk_away') {
     next.status = 'walked_away';
     next.npcDialogue = `"Suit yourself. Door's right behind you."`;
     rel.lastInteractionDay = state.day;
-    return { session: next, outcomeMessage: 'Left the table without an agreement.', completedTrade: false };
+    return {
+      session: next,
+      outcomeMessage: 'Left the table without an agreement.',
+      completedTrade: false,
+      handlingMinutes: 0,
+    };
   }
 
   if (action === 'accept' || action === 'request_credit') {
@@ -443,27 +534,73 @@ export function evaluateNegotiationMove(
     if (useCredit && rel.trust < 15 && npc.personality.caution > 55) {
       next.npcDialogue = `"No credit. Not until I see your cash clear twice. Cash on the table or walk."`;
       rel.suspicion = clamp(rel.suspicion + 4, 0, 100);
-      return { session: next, outcomeMessage: `${npc.firstName} refused credit terms.`, completedTrade: false };
+      return {
+        session: next,
+        outcomeMessage: `${npc.firstName} refused credit terms.`,
+        completedTrade: false,
+        handlingMinutes: 0,
+      };
     }
 
     if (next.kind === 'trade_buy' && next.commodityId) {
+      if (!next.propertyId) {
+        next.status = 'rejected';
+        next.npcDialogue = `"There's no active stock sheet backing this deal anymore."`;
+        return {
+          session: next,
+          outcomeMessage: 'Negotiation rejected: no active property offer.',
+          completedTrade: false,
+          handlingMinutes: 0,
+        };
+      }
+
       const res = buyCommodity(state, {
         commodityId: next.commodityId,
         quantity: next.quantity,
         unitPriceCents: next.currentOfferCents,
         sellerId: npc.id,
         sellerName: `${npc.firstName} ${npc.lastName}`,
-        propertyId: next.propertyId ?? state.player.residencePropertyId,
+        brokerNpcId: npc.id,
+        propertyId: next.propertyId,
+        counterpartyAccountId: next.counterpartyAccountId ?? undefined,
+        expectedOfferId: next.offerId ?? undefined,
+        expectedOfferVersion: next.offerVersion ?? undefined,
+        allowNegotiatedPriceOverride: true,
+        requirePropertyOffer: true,
         isUnderground: next.isUnderground,
         heatImpact: next.heatImpact,
         onCredit: useCredit,
+        txId: settlementTxId,
       });
       if (!res.ok) {
-        next.npcDialogue = `"Check your pockets and your warehouse space first—${res.message}"`;
-        return { session: next, outcomeMessage: res.message, completedTrade: false };
+        const isStaleOffer =
+          res.message.includes('stale') ||
+          res.message.includes('exhausted') ||
+          res.message.includes('replaced') ||
+          res.message.includes('expired') ||
+          res.message.includes('closed');
+        if (isStaleOffer) {
+          next.status = 'rejected';
+          next.npcDialogue = `"Too late—that lot already moved off the dock. ${res.message}"`;
+        } else {
+          next.npcDialogue = `"Check your pockets and your warehouse space first—${res.message}"`;
+        }
+        return {
+          session: next,
+          outcomeMessage: res.message,
+          completedTrade: false,
+          handlingMinutes: 0,
+        };
+      }
+
+      const handlingMinutes = res.handlingMinutes ?? 0;
+      if (handlingMinutes > 0 && !state.prison.isImprisoned) {
+        advanceTradeClockMinutes(state, handlingMinutes);
       }
 
       next.status = 'accepted';
+      next.settled = true;
+      next.handlingMinutes = handlingMinutes;
       next.npcDialogue = useCredit
         ? `"Fine. Seven days, eight percent. Don't make me send someone to find you."`
         : `"Pleasure doing clean business, ${state.player.firstName}. We'll talk again."`;
@@ -484,26 +621,71 @@ export function evaluateNegotiationMove(
         sourceNpcId: 'player',
         financialImpactCents: next.currentOfferCents * next.quantity,
       });
-      return { session: next, outcomeMessage: res.message, completedTrade: true };
+      return {
+        session: next,
+        outcomeMessage: res.message,
+        completedTrade: true,
+        handlingMinutes,
+      };
     }
 
     if (next.kind === 'trade_sell' && next.commodityId) {
+      if (!next.propertyId) {
+        next.status = 'rejected';
+        next.npcDialogue = `"That purchase order isn't on the board anymore."`;
+        return {
+          session: next,
+          outcomeMessage: 'Negotiation rejected: no active buyer offer.',
+          completedTrade: false,
+          handlingMinutes: 0,
+        };
+      }
+
       const res = sellCommodity(state, {
         commodityId: next.commodityId,
         quantity: next.quantity,
         unitPriceCents: next.currentOfferCents,
         buyerId: npc.id,
         buyerName: `${npc.firstName} ${npc.lastName}`,
-        propertyId: next.propertyId ?? undefined,
+        propertyId: next.propertyId,
+        counterpartyAccountId: next.counterpartyAccountId ?? undefined,
+        expectedOfferId: next.offerId ?? undefined,
+        expectedOfferVersion: next.offerVersion ?? undefined,
+        allowNegotiatedPriceOverride: true,
+        requirePropertyOffer: true,
         isUnderground: next.isUnderground,
         heatImpact: next.heatImpact,
+        txId: settlementTxId,
       });
       if (!res.ok) {
-        next.npcDialogue = `"Don't sell me stock you don't have—${res.message}"`;
-        return { session: next, outcomeMessage: res.message, completedTrade: false };
+        const isStaleOffer =
+          res.message.includes('stale') ||
+          res.message.includes('exhausted') ||
+          res.message.includes('replaced') ||
+          res.message.includes('expired') ||
+          res.message.includes('closed');
+        if (isStaleOffer) {
+          next.status = 'rejected';
+          next.npcDialogue = `"That order's already filled. ${res.message}"`;
+        } else {
+          next.npcDialogue = `"We can't close that delivery right now—${res.message}"`;
+        }
+        return {
+          session: next,
+          outcomeMessage: res.message,
+          completedTrade: false,
+          handlingMinutes: 0,
+        };
+      }
+
+      const handlingMinutes = res.handlingMinutes ?? 0;
+      if (handlingMinutes > 0 && !state.prison.isImprisoned) {
+        advanceTradeClockMinutes(state, handlingMinutes);
       }
 
       next.status = 'accepted';
+      next.settled = true;
+      next.handlingMinutes = handlingMinutes;
       next.npcDialogue = `"Good stock. Here's your cash—counted twice."`;
       npc.learnedDealsCount += 1;
       rel.familiarity = clamp(rel.familiarity + 7, 0, 100);
@@ -521,7 +703,12 @@ export function evaluateNegotiationMove(
         sourceNpcId: 'player',
         financialImpactCents: next.currentOfferCents * next.quantity,
       });
-      return { session: next, outcomeMessage: res.message, completedTrade: true };
+      return {
+        session: next,
+        outcomeMessage: res.message,
+        completedTrade: true,
+        handlingMinutes,
+      };
     }
 
     if (next.kind === 'credit_request') {
@@ -537,7 +724,12 @@ export function evaluateNegotiationMove(
       if (approvalScore < 28) {
         next.status = 'rejected';
         next.npcDialogue = `"Too much risk for me right now. Come back when our ledger has more history."`;
-        return { session: next, outcomeMessage: 'Credit request declined.', completedTrade: false };
+        return {
+          session: next,
+          outcomeMessage: 'Credit request declined.',
+          completedTrade: false,
+          handlingMinutes: 0,
+        };
       }
 
       // Lender must actually possess liquid cash (or organization backing) to issue a loan
@@ -559,31 +751,47 @@ export function evaluateNegotiationMove(
           session: next,
           outcomeMessage: `${npc.firstName} lacks liquid cash to fund this loan.`,
           completedTrade: false,
+          handlingMinutes: 0,
         };
       }
 
-      const loanContractId = `loan_${npc.id}_${state.day}_${state.debts.length + 1}`;
+      const creditorEntity = resolveCreditorEntityFromAccount(
+        state,
+        lenderAccount,
+        npc.id,
+        `${npc.firstName} ${npc.lastName}`
+      );
+      const loanContractId = `loan_${creditorEntity.creditorId}_${state.day}_${state.debts.length + 1}`;
       const tx = executeTransfer(state, {
-        sourceAccount: lenderAccount,
+        txId: settlementTxId,
+        sourceAccount: creditorEntity.creditorAccountId,
         destinationAccount: 'player_cash',
         amountCents: loanAmount,
         category: 'credit_issued',
-        associatedEntityId: npc.id,
-        associatedEntityName: `${npc.firstName} ${npc.lastName}`,
+        associatedEntityId: creditorEntity.creditorId,
+        associatedEntityName: creditorEntity.creditorName,
         contractOrEventId: loanContractId,
-        description: `7-day personal loan from ${npc.firstName} ${npc.lastName}`,
+        description: `7-day loan funded by ${creditorEntity.creditorName} (arranged via ${npc.firstName} ${npc.lastName})`,
       });
       if (!tx.ok) {
         next.status = 'rejected';
         next.npcDialogue = `"My cash drawer is short today."`;
-        return { session: next, outcomeMessage: tx.reason ?? 'Loan funding failed.', completedTrade: false };
+        return {
+          session: next,
+          outcomeMessage: tx.reason ?? 'Loan funding failed.',
+          completedTrade: false,
+          handlingMinutes: 0,
+        };
       }
 
       const dueDay = state.day + 7;
       state.debts.push({
         id: `debt_loan_${state.day}_${state.debts.length + 1}`,
-        creditorId: npc.id,
-        creditorName: `${npc.firstName} ${npc.lastName}`,
+        creditorId: creditorEntity.creditorId,
+        creditorName: creditorEntity.creditorName,
+        creditorAccountId: creditorEntity.creditorAccountId,
+        representativeNpcId: npc.id,
+        associatedTransactionId: tx.entry?.txId ?? null,
         debtorId: 'player',
         debtorName: `${state.player.firstName} ${state.player.lastName}`,
         obligationType: 'personal_loan',
@@ -597,7 +805,7 @@ export function evaluateNegotiationMove(
         mostRecentDueDay: dueDay,
         dueDay,
         nextReviewDay: dueDay,
-        reason: `Negotiated cash credit from ${npc.firstName} ${npc.lastName}`,
+        reason: `Negotiated cash credit from ${creditorEntity.creditorName}`,
         termsSummary: `Unsecured cash loan (8%/wk past Day ${dueDay})`,
         collateralAssetId: null,
         missedPayments: 0,
@@ -607,22 +815,31 @@ export function evaluateNegotiationMove(
       reconcilePlayerDebtAccount(state);
       rel.personalObligation = clamp(rel.personalObligation - 20, -100, 100);
       next.status = 'accepted';
+      next.settled = true;
       next.npcDialogue = `"Here's ${formatCents(loanAmount)} in twenties. Due in seven days at eight points. Keep your word."`;
       return {
         session: next,
-        outcomeMessage: `Received ${formatCents(loanAmount)} credit from ${npc.firstName} ${npc.lastName}.`,
+        outcomeMessage: `Received ${formatCents(loanAmount)} credit from ${creditorEntity.creditorName}.`,
         completedTrade: true,
+        handlingMinutes: 0,
       };
     }
 
     if (next.kind === 'debt_extension') {
       const debt = state.debts.find(
-        (d) => d.status === 'active' && d.creditorId === npc.id
+        (d) =>
+          d.status === 'active' &&
+          (d.creditorId === npc.id || d.representativeNpcId === npc.id)
       );
       if (!debt) {
         next.status = 'rejected';
         next.npcDialogue = `"You don't have an active marker on my desk."`;
-        return { session: next, outcomeMessage: 'No active debt with this contact.', completedTrade: false };
+        return {
+          session: next,
+          outcomeMessage: 'No active debt with this contact.',
+          completedTrade: false,
+          handlingMinutes: 0,
+        };
       }
 
       const extensionFee = next.currentOfferCents;
@@ -631,23 +848,35 @@ export function evaluateNegotiationMove(
       if (approvalScore < 18) {
         next.status = 'rejected';
         next.npcDialogue = `"No extensions. Settle what you owe on the date we wrote down."`;
-        return { session: next, outcomeMessage: `${npc.firstName} refused a debt extension.`, completedTrade: false };
+        return {
+          session: next,
+          outcomeMessage: `${npc.firstName} refused a debt extension.`,
+          completedTrade: false,
+          handlingMinutes: 0,
+        };
       }
 
       if (extensionFee > 0) {
+        const creditorAccount = resolveDebtCreditorAccountId(state, debt);
         const tx = executeTransfer(state, {
+          txId: settlementTxId,
           sourceAccount: 'player_cash',
-          destinationAccount: `npc:${npc.id}`,
+          destinationAccount: creditorAccount,
           amountCents: extensionFee,
           category: 'debt_repayment',
-          associatedEntityId: npc.id,
-          associatedEntityName: `${npc.firstName} ${npc.lastName}`,
+          associatedEntityId: debt.creditorId,
+          associatedEntityName: debt.creditorName,
           contractOrEventId: debt.contractOrLeaseId ?? debt.id,
-          description: `7-day debt extension fee to ${npc.firstName} ${npc.lastName}`,
+          description: `7-day debt extension fee to ${debt.creditorName}`,
         });
         if (!tx.ok) {
           next.npcDialogue = `"You don't even have ${formatCents(extensionFee)} cash for the extension fee."`;
-          return { session: next, outcomeMessage: tx.reason ?? 'Insufficient cash.', completedTrade: false };
+          return {
+            session: next,
+            outcomeMessage: tx.reason ?? 'Insufficient cash.',
+            completedTrade: false,
+            handlingMinutes: 0,
+          };
         }
       }
 
@@ -656,11 +885,13 @@ export function evaluateNegotiationMove(
       debt.nextReviewDay = debt.dueDay;
       rel.resentment = Math.max(0, rel.resentment - 6);
       next.status = 'accepted';
+      next.settled = true;
       next.npcDialogue = `"Fair enough. Your marker is moved to Day ${debt.dueDay}. Don't miss twice."`;
       return {
         session: next,
-        outcomeMessage: `Extended debt with ${npc.firstName} to Day ${debt.dueDay}.`,
+        outcomeMessage: `Extended debt with ${debt.creditorName} to Day ${debt.dueDay}.`,
         completedTrade: true,
+        handlingMinutes: 0,
       };
     }
   }
@@ -968,16 +1199,36 @@ export function runAutonomousNPCDecisions(state: WorldState, rng: SeededRNG): nu
     }
   }
 
-  // Refresh expired property trade offers using live market quotes & real counterparty liquidity
+  // Refresh expired property trade offers using live market quotes, real stock backing & capacity limits
   for (const prop of Object.values(state.properties)) {
+    if (!prop.merchandiseStock) prop.merchandiseStock = {};
+
     if (prop.activeOffer && prop.activeOffer.expiresDay < state.day) {
       prop.activeOffer = null;
     }
     const linkedBiz = prop.businessId ? state.businesses[prop.businessId] : null;
     if (linkedBiz && !linkedBiz.isOpen) {
       prop.activeOffer = null;
+      syncPropertyStorageUsed(state, prop);
       continue;
     }
+
+    // Organic retail/wholesale sell-through of non-reserved merchandise stock (keeps buyer storage healthy)
+    for (const [cidKey, storedQty] of Object.entries(prop.merchandiseStock)) {
+      const cid = cidKey as CommodityId;
+      if (!storedQty || storedQty <= 0) continue;
+      const lockedByOffer =
+        prop.activeOffer?.side === 'sell_to_player' && prop.activeOffer.commodityId === cid;
+      if (lockedByOffer) continue;
+      const sellThrough = Math.min(storedQty, 1);
+      const remaining = storedQty - sellThrough;
+      if (remaining <= 0) {
+        delete prop.merchandiseStock[cid];
+      } else {
+        prop.merchandiseStock[cid] = remaining;
+      }
+    }
+    syncPropertyStorageUsed(state, prop);
 
     if (
       !prop.activeOffer &&
@@ -1018,12 +1269,38 @@ export function runAutonomousNPCDecisions(state: WorldState, rng: SeededRNG): nu
         }
 
         let qty = rng.int(3, 7);
+        let stockSource: 'business_input' | 'property_merchandise' | undefined;
+
         if (!isSellToPlayer) {
-          // Ensure buyer actually has funds to pay for the offer quantity!
+          // Ensure buyer actually has funds AND free physical storage room!
           const buyerFunds = getAccountBalanceCents(state, counterpartyAccountId);
           const maxAffordableQty = unitPrice > 0 ? Math.floor((buyerFunds * 0.7) / unitPrice) : 0;
-          if (maxAffordableQty < 1) continue;
-          qty = Math.min(qty, maxAffordableQty);
+          const freeRoom = getPropertyAvailableReceiveCapacity(state, prop, cId);
+          const maxBuyQty = Math.min(maxAffordableQty, freeRoom);
+          if (maxBuyQty < 1) continue;
+          qty = Math.min(qty, maxBuyQty);
+        } else {
+          // Back sell_to_player wholesale offers with real physical stock (existing property stock
+          // or finite market supply transferred into property merchandiseStock — never phantom goods!)
+          if (linkedBiz && linkedBiz.inputCommodityId === cId && linkedBiz.inputStock > linkedBiz.inputUnitsPerDay) {
+            const surplus = linkedBiz.inputStock - linkedBiz.inputUnitsPerDay;
+            qty = Math.min(qty, surplus);
+            stockSource = 'business_input';
+          } else {
+            const existingMerch = prop.merchandiseStock[cId] ?? 0;
+            const needMore = Math.max(0, qty - existingMerch);
+            const freeRoom = getPropertyAvailableReceiveCapacity(state, prop, cId);
+            const transferFromMarket = Math.min(needMore, comm.availableSupply, freeRoom);
+            if (transferFromMarket > 0) {
+              comm.availableSupply -= transferFromMarket;
+              prop.merchandiseStock[cId] = existingMerch + transferFromMarket;
+              syncPropertyStorageUsed(state, prop);
+            }
+            const availablePhysical = prop.merchandiseStock[cId] ?? 0;
+            if (availablePhysical < 1) continue;
+            qty = Math.min(qty, availablePhysical);
+            stockSource = 'property_merchandise';
+          }
         }
 
         prop.activeOffer = {
@@ -1036,6 +1313,7 @@ export function runAutonomousNPCDecisions(state: WorldState, rng: SeededRNG): nu
           expiresDay: state.day + rng.int(2, 4),
           brokerNpcId: prop.managerNpcId ?? 'npc_romano_broker',
           counterpartyAccountId,
+          stockSource,
           isUnderground: comm.isRestricted,
           heatImpact: comm.isRestricted ? rng.int(6, 11) : 0,
           note: isSellToPlayer

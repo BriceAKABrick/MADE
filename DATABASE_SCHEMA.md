@@ -24,10 +24,10 @@
 | `neighborhoods` | `Record<NeighborhoodId, Neighborhood>` | 12 Chicago districts with dynamic influence, demand, police presence |
 | `organizations` | `Record<OrganizationId, Organization>` | 5 criminal families with live `treasuryCents`, territory, and rankings |
 | `npcs` | `Record<string, NPC>` | Persistent characters with `cashCents`, 16 traits, directional relationships, episodic memories |
-| `properties` | `Record<string, Property>` | Interactive Chicago buildings, occupancy, active versioned offers (`offerVersion`, `expiresDay`) |
+| `properties` | `Record<string, Property>` | Interactive Chicago buildings, occupancy, physical `merchandiseStock`, active versioned offers (`id`, `offerVersion`, `stockSource`, `expiresDay`) |
 | `businesses` | `Record<string, BusinessRecord>` | Separate `operatingFundsCents`, `dailyRentCents`, `lastDailyRentPaidCents`, `closureStatus`, `insolventDays` |
 | `market` | `Record<CommodityId, MarketCommodity>` | Spot price, `availableSupply`, `purchasingBudgetCents`, `daysAtPriceLimit`, price history |
-| `debts` | `DebtRecord[]` | Consolidated recurring arrears + distinct private/secured loans with `obligationType`, `enforcementStage`, `collateralAssetId` |
+| `debts` | `DebtRecord[]` | Consolidated recurring arrears + distinct loans with `creditorAccountId`, `representativeNpcId`, `associatedTransactionId`, `obligationType`, `enforcementStage`, `collateralAssetId` |
 | `ledger` | `LedgerTransaction[]` | Balanced financial journal with `txId`, `sourceAccount`, `destinationAccount`, `amountCents`, `category`, `status` |
 | `promises` / `contracts` / `cases` / `prison` | Structured arrays/objects | Active contracts, legal warrants/trials, Cook County Penitentiary state |
 | `newspapers` / `messages` / `archivedCharacters` | Structured arrays | *The Chicago Record* editions, inbox notices, and Hall of Records succession archive |
@@ -52,4 +52,4 @@
 Executed automatically on load or JSON import (`migrateWorldState()`):
 1. Preserves all player cash/bank/inventory/possessions, businesses, properties, organizations, newspapers, and NPC episodic memories.
 2. Consolidates duplicate legacy recurring `rent_arrears` and `business_arrears` debt rows into a single active `DebtRecord` per `(creditorId, obligationType)` while preserving exact total `remainingCents` to the cent.
-3. Initializes `housingTier` from current `dailyRentCents`, backfills `closureStatus` (`'open'` / `'insolvent_closed'`), seeds missing `market[id].purchasingBudgetCents` and `daysAtPriceLimit`, initializes `processedTxIds` and `pendingDecisions`, and calibrates `openingTrackedMoneySupplyCents` so migrated saves immediately reconcile with `reconciliationDifferenceCents === 0`.
+3. Initializes `housingTier` from current `dailyRentCents`, backfills `closureStatus` (`'open'` / `'insolvent_closed'`), seeds missing `market[id].purchasingBudgetCents` and `daysAtPriceLimit`, backfills `prop.merchandiseStock` / `offer.stockSource` on active wholesale offers, deterministically backfills `debt.creditorAccountId` and `representativeNpcId` without altering legacy ownership, initializes `processedTxIds` and `pendingDecisions`, and calibrates `openingTrackedSupplyCents` so migrated saves immediately reconcile with `reconciliationDifferenceCents === 0`.

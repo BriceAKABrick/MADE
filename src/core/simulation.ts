@@ -19,6 +19,8 @@ import {
   getUpcomingObligationsBreakdown,
   reconcilePlayerDebtAccount,
   recordOrConsolidateArrears,
+  registerTimeAdvancer,
+  settleObligationFromLiquidFunds,
 } from './money';
 import { addNPCMemory, runAutonomousNPCDecisions } from './npcEngine';
 import { SeededRNG } from './rng';
@@ -567,70 +569,77 @@ function runSingleDayTick(
       state.player.stress = clamp(state.player.stress + tierCfg.dailyStressDelta, 0, 100);
     }
 
-    const paySource =
-      state.accounts.player_cash >= totalDue
-        ? 'player_cash'
-        : state.accounts.player_bank >= totalDue
-          ? 'player_bank'
-          : null;
+    // Settle nightly obligations from combined liquid funds (cash first, then bank) in deterministic order:
+    // 1. Housing rent (external_landlords), 2. Living expenses & possession upkeep (external_consumer_sector).
+    // Record arrears ONLY for the truly unpaid portion of each obligation.
+    let rentArrears = null;
+    let unpaidRentCents = 0;
+    let unpaidLivingCents = 0;
 
-    if (paySource && totalDue > 0) {
-      if (rentDue > 0) {
-        executeTransfer(state, {
-          sourceAccount: paySource,
-          destinationAccount: 'external_landlords',
-          amountCents: rentDue,
-          category: 'rent',
-          associatedEntityId: state.player.residencePropertyId,
-          associatedEntityName: 'Kowalczyk Realty',
-          description: `Daily housing rent (${formatCents(rentDue)})`,
-        });
-      }
-      if (livingAndUpkeepDue > 0) {
-        executeTransfer(state, {
-          sourceAccount: paySource,
-          destinationAccount: 'external_consumer_sector',
-          amountCents: livingAndUpkeepDue,
-          category: 'bills',
-          associatedEntityId: 'chicago_living',
-          associatedEntityName: 'Chicago Living & Upkeep',
-          description: `Daily living expenses (${formatCents(breakdown.livingCents)})${
-            breakdown.upkeepCents > 0 ? ` & upkeep (${formatCents(breakdown.upkeepCents)})` : ''
-          }`,
-        });
-      }
-      rentPaid = totalDue;
+    if (rentDue > 0) {
+      const rentSettlement = settleObligationFromLiquidFunds(state, {
+        amountCents: rentDue,
+        destinationAccount: 'external_landlords',
+        category: 'rent',
+        associatedEntityId: state.player.residencePropertyId,
+        associatedEntityName: 'Kowalczyk Realty',
+        description: `Daily housing rent (${formatCents(rentDue)})`,
+      });
+      rentPaid += rentSettlement.paidCents;
+      unpaidRentCents = rentSettlement.unpaidCents;
+    }
+
+    if (livingAndUpkeepDue > 0) {
+      const livingSettlement = settleObligationFromLiquidFunds(state, {
+        amountCents: livingAndUpkeepDue,
+        destinationAccount: 'external_consumer_sector',
+        category: 'bills',
+        associatedEntityId: 'chicago_living',
+        associatedEntityName: 'Chicago Living & Upkeep',
+        description: `Daily living expenses (${formatCents(breakdown.livingCents)})${
+          breakdown.upkeepCents > 0 ? ` & upkeep (${formatCents(breakdown.upkeepCents)})` : ''
+        }`,
+      });
+      rentPaid += livingSettlement.paidCents;
+      unpaidLivingCents = livingSettlement.unpaidCents;
+    }
+
+    if (unpaidRentCents === 0 && totalDue > 0) {
       state.player.missedRentDays = 0;
-    } else if (totalDue > 0) {
-      // Missed nightly obligations -> CONSOLIDATED arrears records (zero daily debt spam!)
-      state.player.missedRentDays += 1;
-      state.player.stress = clamp(state.player.stress + 8, 0, 100);
+    }
 
-      let rentArrears = null;
-      if (rentDue > 0) {
+    if (unpaidRentCents > 0 || unpaidLivingCents > 0) {
+      if (unpaidRentCents > 0) {
+        state.player.missedRentDays += 1;
+        state.player.stress = clamp(state.player.stress + 8, 0, 100);
         rentArrears = recordOrConsolidateArrears(state, {
           debtorId: 'player',
           debtorName: `${state.player.firstName} ${state.player.lastName}`,
           creditorId: 'external_landlords',
           creditorName: 'Kowalczyk Realty',
+          creditorAccountId: 'external_landlords',
           obligationType: 'rent_arrears',
           contractOrLeaseId: `lease_${state.player.residencePropertyId}`,
-          amountCents: rentDue,
+          amountCents: unpaidRentCents,
           interestBpsWeekly: 400,
           dueDay: state.day + 4,
           reason: `Consolidated residential rent arrears (${state.player.missedRentDays} missed days)`,
           termsSummary: 'Unsecured residential lease arrears (4%/wk)',
         });
+      } else {
+        state.player.stress = clamp(state.player.stress + 4, 0, 100);
       }
-      if (livingAndUpkeepDue > 0) {
+
+      if (unpaidLivingCents > 0) {
         recordOrConsolidateArrears(state, {
           debtorId: 'player',
           debtorName: `${state.player.firstName} ${state.player.lastName}`,
           creditorId: 'external_consumer_sector',
           creditorName: 'Neighborhood Utilities & Tab',
+          creditorAccountId: 'external_consumer_sector',
           obligationType: 'living_arrears',
           contractOrLeaseId: 'living_tab_player',
-          amountCents: livingAndUpkeepDue,
+          amountCents: unpaidLivingCents,
           interestBpsWeekly: 300,
           dueDay: state.day + 5,
           reason: `Consolidated unpaid living & upkeep tab`,
@@ -825,7 +834,7 @@ function runSingleDayTick(
           }
         }
 
-        const creditor = state.npcs[debt.creditorId];
+        const creditor = state.npcs[debt.representativeNpcId ?? debt.creditorId];
         if (creditor) {
           creditor.relationshipToPlayer.trust = clamp(creditor.relationshipToPlayer.trust - 12, -100, 100);
           creditor.relationshipToPlayer.resentment = clamp(creditor.relationshipToPlayer.resentment + 15, 0, 100);
@@ -1273,6 +1282,12 @@ export function continueNewCharacterInExistingWorld(
             id: `debt_succ_${state.day}`,
             creditorId: input.backgroundId === 'family_connection' ? 'npc_romano_broker' : 'external_wholesale_producers',
             creditorName: bg.startingDebtCreditor ?? 'Neighborhood Creditor',
+            creditorAccountId:
+              input.backgroundId === 'family_connection'
+                ? 'npc:npc_romano_broker'
+                : 'external_wholesale_producers',
+            representativeNpcId:
+              input.backgroundId === 'family_connection' ? 'npc_romano_broker' : null,
             debtorId: 'player',
             debtorName: `${state.player.firstName} ${state.player.lastName}`,
             obligationType: 'personal_loan',
@@ -1344,3 +1359,8 @@ export function continueNewCharacterInExistingWorld(
     urgent: false,
   });
 }
+
+// Register authoritative clock advancer for negotiated trades (avoids circular module imports)
+registerTimeAdvancer((state, mins) => {
+  advanceSimulationTime(state, mins);
+});

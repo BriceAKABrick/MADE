@@ -1410,3 +1410,1039 @@ test('40. production UI contains zero public developer cheats in Modals.tsx and 
     assert.equal(appSrc.includes(token), false, `App.tsx must not contain ${token}`);
   }
 });
+
+// ============================================================================
+// ALPHA 0.1.3a — ECONOMIC RELIABILITY PATCH REGRESSION TESTS (41–61)
+// ============================================================================
+
+test('41. exhausted property offer cannot settle through an existing active negotiation (Moretti Imports olive oil)', () => {
+  const world = makeTestWorld(10041);
+  // Give player enough cash to buy all 6 units of olive oil from Moretti Imports
+  executeTransfer(world, {
+    sourceAccount: 'external_labor_market',
+    destinationAccount: 'player_cash',
+    amountCents: 100000,
+    category: 'employment',
+    associatedEntityId: 'test_seed',
+    associatedEntityName: 'Test Seed',
+    description: 'Working capital for olive oil test',
+  });
+  const prop = world.properties['prop_moretti_imports'];
+  assert.ok(prop?.activeOffer, 'Moretti Imports must have initial olive oil offer');
+  const offer = prop.activeOffer!;
+  assert.equal(offer.commodityId, 'olive_oil');
+  assert.equal(offer.quantityAvailable, 6);
+
+  // 1. Start negotiation on Moretti Imports olive oil offer
+  const session = startNegotiation(world, {
+    npcId: offer.brokerNpcId,
+    kind: 'trade_buy',
+    propertyId: prop.id,
+    commodityId: offer.commodityId,
+    quantity: 1,
+    basePriceCents: offer.unitPriceCents,
+  });
+  assert.ok(session, 'Negotiation session should start on live offer');
+  assert.equal(session!.offerId, offer.id);
+  assert.equal(session!.offerVersion, offer.offerVersion ?? 1);
+
+  // 2. Exhaust the offer via direct purchase of all 6 units
+  const directRes = buyCommodity(world, {
+    commodityId: offer.commodityId,
+    quantity: 6,
+    unitPriceCents: offer.unitPriceCents,
+    expectedOfferId: offer.id,
+    expectedOfferVersion: offer.offerVersion ?? 1,
+    expectedUnitPriceCents: offer.unitPriceCents,
+    sellerId: offer.brokerNpcId,
+    sellerName: prop.ownerName,
+    counterpartyAccountId: offer.counterpartyAccountId,
+    propertyId: prop.id,
+  });
+  assert.equal(directRes.ok, true);
+  assert.equal(prop.activeOffer, null, 'Offer must be cleared once exhausted');
+
+  const cashBefore = world.accounts.player_cash;
+  const invBefore = world.inventory.find((i) => i.commodityId === 'olive_oil')?.quantity ?? 0;
+  const minsBefore = world.totalMinutesElapsed;
+
+  // 3. Attempt to accept the original negotiation — MUST BE REJECTED
+  const negRes = evaluateNegotiationMove(world, session!, 'accept');
+  assert.equal(negRes.completedTrade, false, 'Exhausted offer must never settle via negotiation');
+  assert.equal(negRes.session.status, 'rejected', 'Stale negotiation must close as rejected');
+  assert.equal(world.accounts.player_cash, cashBefore, 'Player cash must remain unchanged');
+  assert.equal(
+    world.inventory.find((i) => i.commodityId === 'olive_oil')?.quantity ?? 0,
+    invBefore,
+    'No extra olive oil units may be created'
+  );
+  assert.equal(world.totalMinutesElapsed, minsBefore, 'Rejected negotiation must not consume handling time');
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('42. replaced property offer (new offerId or offerVersion) invalidates an active negotiation', () => {
+  const world = makeTestWorld(10042);
+  executeTransfer(world, {
+    sourceAccount: 'external_labor_market',
+    destinationAccount: 'player_cash',
+    amountCents: 100000,
+    category: 'employment',
+    associatedEntityId: 'test_seed',
+    associatedEntityName: 'Test Seed',
+    description: 'Capital for replaced offer test',
+  });
+  const prop = world.properties['prop_moretti_imports'];
+  const origOffer = prop.activeOffer!;
+  const session = startNegotiation(world, {
+    npcId: origOffer.brokerNpcId,
+    kind: 'trade_buy',
+    propertyId: prop.id,
+    commodityId: origOffer.commodityId,
+    quantity: 2,
+    basePriceCents: origOffer.unitPriceCents,
+  });
+  assert.ok(session);
+
+  // Replace the property offer with a new offerVersion and offerId
+  prop.activeOffer = {
+    ...origOffer,
+    id: `${origOffer.id}_replaced`,
+    offerVersion: (origOffer.offerVersion ?? 1) + 1,
+    unitPriceCents: origOffer.unitPriceCents + 1200,
+  };
+
+  const cashBefore = world.accounts.player_cash;
+  const res = evaluateNegotiationMove(world, session!, 'accept');
+  assert.equal(res.completedTrade, false, 'Replaced offer must invalidate prior negotiation');
+  assert.equal(res.session.status, 'rejected');
+  assert.equal(world.accounts.player_cash, cashBefore);
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('43. valid negotiated counteroffer price settles cleanly at the agreed negotiated unit price', () => {
+  const world = makeTestWorld(10043);
+  executeTransfer(world, {
+    sourceAccount: 'external_labor_market',
+    destinationAccount: 'player_cash',
+    amountCents: 100000,
+    category: 'employment',
+    associatedEntityId: 'test_seed',
+    associatedEntityName: 'Test Seed',
+    description: 'Capital for counteroffer test',
+  });
+  const prop = world.properties['prop_moretti_imports'];
+  const offer = prop.activeOffer!;
+  // Boost negotiation skill & trust slightly so a reasonable counteroffer is accepted
+  world.player.skills.negotiation.value = 45;
+  const broker = world.npcs[offer.brokerNpcId];
+  broker.relationshipToPlayer.trust = 25;
+
+  const session = startNegotiation(world, {
+    npcId: offer.brokerNpcId,
+    kind: 'trade_buy',
+    propertyId: prop.id,
+    commodityId: offer.commodityId,
+    quantity: 2,
+    basePriceCents: offer.unitPriceCents,
+  });
+  assert.ok(session);
+
+  // Counter slightly below ask (within acceptable concession), then accept to shake hands
+  const proposedUnit = offer.unitPriceCents - 300;
+  const counterRes = evaluateNegotiationMove(world, session!, 'counter', proposedUnit);
+  assert.equal(counterRes.completedTrade, false, 'Counteroffer awaits player confirmation to close');
+  assert.equal(counterRes.session.currentOfferCents, proposedUnit, 'NPC should agree to the counteroffer price');
+
+  const cashBefore = world.accounts.player_cash;
+  const res = evaluateNegotiationMove(world, counterRes.session, 'accept');
+  assert.equal(res.completedTrade, true, 'Accepting agreed counteroffer should settle cleanly');
+  assert.equal(res.session.settled, true);
+  assert.equal(world.accounts.player_cash, cashBefore - proposedUnit * 2);
+  assert.equal(world.inventory.find((i) => i.commodityId === 'olive_oil')?.quantity, 2);
+  assert.equal(prop.activeOffer?.quantityAvailable, 4, 'Live property offer stock must decrement by 2');
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('44. negotiated purchase consumes handling time exactly once', () => {
+  const world = makeTestWorld(10044);
+  executeTransfer(world, {
+    sourceAccount: 'external_labor_market',
+    destinationAccount: 'player_cash',
+    amountCents: 100000,
+    category: 'employment',
+    associatedEntityId: 'test_seed',
+    associatedEntityName: 'Test Seed',
+    description: 'Capital for buy handling time test',
+  });
+  const prop = world.properties['prop_moretti_imports'];
+  const offer = prop.activeOffer!;
+  const session = startNegotiation(world, {
+    npcId: offer.brokerNpcId,
+    kind: 'trade_buy',
+    propertyId: prop.id,
+    commodityId: offer.commodityId,
+    quantity: 2,
+    basePriceCents: offer.unitPriceCents,
+  });
+  assert.ok(session);
+
+  const expectedMins =
+    prop.neighborhoodId === world.player.currentNeighborhoodId
+      ? GAME_CONFIG.tradeSameDistrictMinutes
+      : GAME_CONFIG.tradeCrossDistrictMinutes;
+  const minsBefore = world.totalMinutesElapsed;
+
+  const res = evaluateNegotiationMove(world, session!, 'accept');
+  assert.equal(res.completedTrade, true);
+  assert.equal(res.session.handlingMinutes, expectedMins);
+  assert.equal(
+    world.totalMinutesElapsed - minsBefore,
+    expectedMins,
+    'Negotiated purchase must advance clock by exact single handling duration'
+  );
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('45. negotiated sale consumes handling time exactly once', () => {
+  const world = makeTestWorld(10045);
+  // Seed player with 2 units of produce and free storage room at Halsted Corner Grocer
+  const grocerBiz = world.businesses['biz_halsted_grocer'];
+  grocerBiz.inputStock = 18; // capacity 24 -> 6 free units
+  world.inventory.push({
+    commodityId: 'produce',
+    quantity: 2,
+    unitCostCents: 3500,
+    locationPropertyId: world.player.residencePropertyId,
+  });
+
+  const prop = world.properties['prop_halsted_grocer'];
+  const offer = prop.activeOffer!;
+  assert.equal(offer.side, 'buy_from_player');
+
+  const session = startNegotiation(world, {
+    npcId: offer.brokerNpcId,
+    kind: 'trade_sell',
+    propertyId: prop.id,
+    commodityId: offer.commodityId,
+    quantity: 2,
+    basePriceCents: offer.unitPriceCents,
+  });
+  assert.ok(session);
+
+  const expectedMins =
+    prop.neighborhoodId === world.player.currentNeighborhoodId
+      ? GAME_CONFIG.tradeSameDistrictMinutes
+      : GAME_CONFIG.tradeCrossDistrictMinutes;
+  const minsBefore = world.totalMinutesElapsed;
+
+  const res = evaluateNegotiationMove(world, session!, 'accept');
+  assert.equal(res.completedTrade, true);
+  assert.equal(
+    world.totalMinutesElapsed - minsBefore,
+    expectedMins,
+    'Negotiated sale must advance clock by exact single handling duration'
+  );
+  assert.equal(grocerBiz.inputStock, 20, 'Business inputStock must increase by exact delivered quantity');
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('46. completed negotiation cannot settle twice even if stale session object is replayed', () => {
+  const world = makeTestWorld(10046);
+  executeTransfer(world, {
+    sourceAccount: 'external_labor_market',
+    destinationAccount: 'player_cash',
+    amountCents: 100000,
+    category: 'employment',
+    associatedEntityId: 'test_seed',
+    associatedEntityName: 'Test Seed',
+    description: 'Capital for duplicate replay test',
+  });
+  const prop = world.properties['prop_moretti_imports'];
+  const offer = prop.activeOffer!;
+  const originalSession = startNegotiation(world, {
+    npcId: offer.brokerNpcId,
+    kind: 'trade_buy',
+    propertyId: prop.id,
+    commodityId: offer.commodityId,
+    quantity: 1,
+    basePriceCents: offer.unitPriceCents,
+  })!;
+  // Clone pre-settlement session to simulate a UI double-click / replay attack
+  const staleCopy = JSON.parse(JSON.stringify(originalSession));
+
+  const first = evaluateNegotiationMove(world, originalSession, 'accept');
+  assert.equal(first.completedTrade, true);
+  const cashAfterFirst = world.accounts.player_cash;
+  const qtyAfterFirst = world.inventory.find((i) => i.commodityId === 'olive_oil')?.quantity ?? 0;
+  const minsAfterFirst = world.totalMinutesElapsed;
+
+  // Replay using updated session
+  const second = evaluateNegotiationMove(world, first.session, 'accept');
+  assert.equal(second.completedTrade, false);
+  // Replay using stale pre-settlement clone (same settlementTxId)
+  const third = evaluateNegotiationMove(world, staleCopy, 'accept');
+  assert.equal(third.completedTrade, false);
+
+  assert.equal(world.accounts.player_cash, cashAfterFirst);
+  assert.equal(world.inventory.find((i) => i.commodityId === 'olive_oil')?.quantity ?? 0, qtyAfterFirst);
+  assert.equal(world.totalMinutesElapsed, minsAfterFirst);
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('47. selling to a business with full storage (Halsted Corner Grocer 24/24) rejects before payment or stock loss', () => {
+  const world = makeTestWorld(10047);
+  const prop = world.properties['prop_halsted_grocer'];
+  const biz = world.businesses['biz_halsted_grocer'];
+  // Fill business storage to exact capacity (24/24)
+  biz.inputStock = biz.storageCapacity;
+  assert.equal(biz.inputStock, 24);
+  assert.equal(biz.storageCapacity, 24);
+
+  world.inventory.push({
+    commodityId: 'produce',
+    quantity: 4,
+    unitCostCents: 3500,
+    locationPropertyId: world.player.residencePropertyId,
+  });
+
+  const offer = prop.activeOffer!;
+  const preview = buildTradePreview(world, {
+    side: 'sell',
+    commodityId: 'produce',
+    quantity: 4,
+    unitPriceCents: offer.unitPriceCents,
+    propertyId: prop.id,
+  });
+  assert.equal(preview.canExecute, false, 'TradePreview must block delivery when buyer storage is full');
+
+  const playerCashBefore = world.accounts.player_cash;
+  const bizFundsBefore = biz.operatingFundsCents;
+  const offerQtyBefore = offer.quantityAvailable;
+
+  const res = sellCommodity(world, {
+    commodityId: 'produce',
+    quantity: 4,
+    unitPriceCents: offer.unitPriceCents,
+    expectedOfferId: offer.id,
+    expectedOfferVersion: offer.offerVersion ?? 1,
+    expectedUnitPriceCents: offer.unitPriceCents,
+    buyerId: offer.brokerNpcId,
+    buyerName: prop.ownerName,
+    counterpartyAccountId: offer.counterpartyAccountId,
+    propertyId: prop.id,
+  });
+
+  assert.equal(res.ok, false, 'Delivery to full business storage must be rejected');
+  assert.equal(world.accounts.player_cash, playerCashBefore, 'Player must not be paid');
+  assert.equal(biz.operatingFundsCents, bizFundsBefore, 'Business funds must not be deducted');
+  assert.equal(biz.inputStock, 24, 'Business inputStock must remain 24');
+  assert.equal(
+    world.inventory.find((i) => i.commodityId === 'produce')?.quantity,
+    4,
+    'Player inventory must remain completely intact (zero destroyed goods)'
+  );
+  assert.equal(offer.quantityAvailable, offerQtyBefore, 'Offer quantity must not be mutated');
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('48. delivery fitting available business storage capacity (20/24 + 4) transfers exact quantity with zero loss', () => {
+  const world = makeTestWorld(10048);
+  const prop = world.properties['prop_halsted_grocer'];
+  const biz = world.businesses['biz_halsted_grocer'];
+  biz.inputStock = 20; // exactly 4 units of room left
+  const offer = prop.activeOffer!;
+
+  world.inventory.push({
+    commodityId: 'produce',
+    quantity: 4,
+    unitCostCents: 3500,
+    locationPropertyId: world.player.residencePropertyId,
+  });
+
+  const playerCashBefore = world.accounts.player_cash;
+  const bizFundsBefore = biz.operatingFundsCents;
+
+  const res = sellCommodity(world, {
+    commodityId: 'produce',
+    quantity: 4,
+    unitPriceCents: offer.unitPriceCents,
+    expectedOfferId: offer.id,
+    expectedOfferVersion: offer.offerVersion ?? 1,
+    expectedUnitPriceCents: offer.unitPriceCents,
+    buyerId: offer.brokerNpcId,
+    buyerName: prop.ownerName,
+    counterpartyAccountId: offer.counterpartyAccountId,
+    propertyId: prop.id,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(biz.inputStock, 24, 'Exact 4 units must arrive in business storage');
+  assert.equal(world.inventory.find((i) => i.commodityId === 'produce'), undefined);
+  assert.equal(world.accounts.player_cash, playerCashBefore + offer.unitPriceCents * 4);
+  assert.equal(biz.operatingFundsCents, bizFundsBefore - offer.unitPriceCents * 4);
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('49. property wholesale sell_to_player offers deplete real physical merchandiseStock and never fabricate phantom units', () => {
+  const world = makeTestWorld(10049);
+  executeTransfer(world, {
+    sourceAccount: 'external_labor_market',
+    destinationAccount: 'player_cash',
+    amountCents: 200000,
+    category: 'employment',
+    associatedEntityId: 'test_seed',
+    associatedEntityName: 'Test Seed',
+    description: 'Capital for wholesale stock conservation test',
+  });
+
+  const prop = world.properties['prop_fulton_cold_storage'];
+  const offer = prop.activeOffer!;
+  assert.equal(offer.side, 'sell_to_player');
+  const initialMerch = prop.merchandiseStock?.[offer.commodityId] ?? 0;
+  assert.equal(initialMerch, offer.quantityAvailable, 'Initial property merchandiseStock must back offer quantity');
+
+  const buy3 = buyCommodity(world, {
+    commodityId: offer.commodityId,
+    quantity: 3,
+    unitPriceCents: offer.unitPriceCents,
+    expectedOfferId: offer.id,
+    expectedOfferVersion: offer.offerVersion ?? 1,
+    expectedUnitPriceCents: offer.unitPriceCents,
+    sellerId: offer.brokerNpcId,
+    sellerName: prop.ownerName,
+    counterpartyAccountId: offer.counterpartyAccountId,
+    propertyId: prop.id,
+  });
+  assert.equal(buy3.ok, true);
+  assert.equal(
+    prop.merchandiseStock?.[offer.commodityId] ?? 0,
+    initialMerch - 3,
+    'Physical property merchandiseStock must decrement by exact units sold'
+  );
+  assert.equal(prop.activeOffer?.quantityAvailable, initialMerch - 3);
+
+  // Attempting to buy more than remaining physical stock must fail
+  const overbuy = buyCommodity(world, {
+    commodityId: offer.commodityId,
+    quantity: initialMerch, // exceeds remaining
+    unitPriceCents: offer.unitPriceCents,
+    expectedOfferId: offer.id,
+    expectedOfferVersion: offer.offerVersion ?? 1,
+    expectedUnitPriceCents: offer.unitPriceCents,
+    sellerId: offer.brokerNpcId,
+    sellerName: prop.ownerName,
+    counterpartyAccountId: offer.counterpartyAccountId,
+    propertyId: prop.id,
+  });
+  assert.equal(overbuy.ok, false, 'Cannot purchase more units than backed physical stock');
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('50. trade-credit repayments reach the business that supplied the goods (Fulton Cold Storage, NOT Sal Bellomo)', () => {
+  const world = makeTestWorld(10050);
+  const fultonProp = world.properties['prop_fulton_cold_storage'];
+  const fultonBiz = world.businesses['biz_fulton_warehouse'];
+  const sal = world.npcs['npc_romano_broker'];
+  const offer = fultonProp.activeOffer!;
+  assert.equal(offer.brokerNpcId, 'npc_romano_broker');
+  assert.equal(offer.counterpartyAccountId, 'biz:biz_fulton_warehouse');
+
+  const salCashBefore = sal.cashCents;
+  const fultonFundsBefore = fultonBiz.operatingFundsCents;
+
+  // Buy 2 units of produce on credit from Fulton Cold Storage via broker Sal Bellomo
+  const creditBuy = buyCommodity(world, {
+    commodityId: offer.commodityId,
+    quantity: 2,
+    unitPriceCents: offer.unitPriceCents,
+    expectedOfferId: offer.id,
+    expectedOfferVersion: offer.offerVersion ?? 1,
+    expectedUnitPriceCents: offer.unitPriceCents,
+    sellerId: offer.brokerNpcId,
+    sellerName: 'Sal Bellomo',
+    counterpartyAccountId: offer.counterpartyAccountId,
+    propertyId: fultonProp.id,
+    onCredit: true,
+  });
+  assert.equal(creditBuy.ok, true);
+
+  const tradeDebt = world.debts.find((d) => d.obligationType === 'trade_credit');
+  assert.ok(tradeDebt, 'Trade credit debt record must be created');
+  assert.equal(tradeDebt!.creditorId, 'biz_fulton_warehouse', 'Debt creditorId must be Fulton Cold Storage');
+  assert.equal(tradeDebt!.creditorAccountId, 'biz:biz_fulton_warehouse', 'Debt creditorAccountId must be biz account');
+  assert.equal(tradeDebt!.representativeNpcId, 'npc_romano_broker', 'Representative broker must remain Sal Bellomo');
+
+  // Repay the trade credit debt in full
+  const repayRes = repayDebt(world, tradeDebt!.id, tradeDebt!.remainingCents);
+  assert.equal(repayRes.ok, true);
+  assert.equal(
+    fultonBiz.operatingFundsCents,
+    fultonFundsBefore + tradeDebt!.principalCents,
+    'Trade-credit repayment must credit Fulton Cold Storage operating funds'
+  );
+  assert.equal(
+    sal.cashCents,
+    salCashBefore,
+    'Broker Sal Bellomo personal cash must NOT receive business trade-credit repayment'
+  );
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('51. organization-backed loan repayments reach the exact organization treasury, not broker personal cash', () => {
+  const world = makeTestWorld(10051);
+  // Make player trusted with Moretti capo Marco Ferretti so credit_request is approved
+  const capo = world.npcs['npc_moretti_capo'];
+  capo.relationshipToPlayer.trust = 65;
+  capo.relationshipToPlayer.respect = 45;
+  world.player.publicReputation = 40;
+  world.player.streetReputation = 30;
+  const morettiOrg = world.organizations['org_moretti'];
+  assert.ok(morettiOrg);
+
+  const orgBefore = morettiOrg.treasuryCents;
+  // Drain Marco's personal cash below the loan amount so Moretti Syndicate treasury funds the loan
+  if (capo.cashCents > 5000) {
+    executeTransfer(world, {
+      sourceAccount: `npc:${capo.id}`,
+      destinationAccount: 'external_consumer_sector',
+      amountCents: capo.cashCents - 5000,
+      category: 'bills',
+      associatedEntityId: capo.id,
+      associatedEntityName: capo.firstName,
+      description: 'Leave personal pocket cash below syndicate loan size',
+    });
+  }
+  const capoCashBefore = capo.cashCents;
+
+  const session = startNegotiation(world, {
+    npcId: capo.id,
+    kind: 'credit_request',
+    basePriceCents: 30000,
+    quantity: 1,
+  })!;
+  const res = evaluateNegotiationMove(world, session, 'accept');
+  assert.equal(res.completedTrade, true, 'Organization-backed credit request should succeed');
+  assert.equal(morettiOrg.treasuryCents, orgBefore - 30000, 'Loan principal must come from Moretti treasury');
+  assert.equal(capo.cashCents, capoCashBefore, 'Capo personal cash must not fund org loan');
+
+  const loanDebt = world.debts.find((d) => d.creditorAccountId === 'org:org_moretti');
+  assert.ok(loanDebt, 'Debt must record creditorAccountId = org:org_moretti');
+  assert.equal(loanDebt!.creditorId, 'org_moretti');
+  assert.equal(loanDebt!.representativeNpcId, capo.id);
+
+  // Repay the loan in full
+  const repayRes = repayDebt(world, loanDebt!.id, loanDebt!.remainingCents);
+  assert.equal(repayRes.ok, true);
+  assert.equal(morettiOrg.treasuryCents, orgBefore, 'Repayment must restore Moretti family treasury');
+  assert.equal(capo.cashCents, capoCashBefore, 'Capo personal cash must remain untouched');
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('52. explicit external creditor accounts (landlords, consumer sector, labor market) receive their own repayments', () => {
+  const world = makeTestWorld(10052);
+  executeTransfer(world, {
+    sourceAccount: 'external_labor_market',
+    destinationAccount: 'player_cash',
+    amountCents: 50000,
+    category: 'employment',
+    associatedEntityId: 'test_seed',
+    associatedEntityName: 'Test Seed',
+    description: 'Funds for external debt repayment test',
+  });
+
+  const externalTargets = [
+    { id: 'external_landlords' as const, name: 'Kowalczyk Realty', type: 'rent_arrears' as const },
+    { id: 'external_consumer_sector' as const, name: 'Neighborhood Utilities & Tab', type: 'living_arrears' as const },
+    { id: 'external_labor_market' as const, name: 'Union Hiring Hall Advance', type: 'personal_loan' as const },
+  ];
+
+  for (const target of externalTargets) {
+    const debtId = `debt_ext_${target.id}`;
+    world.debts.push({
+      id: debtId,
+      creditorId: target.id,
+      creditorName: target.name,
+      creditorAccountId: target.id,
+      representativeNpcId: null,
+      debtorId: 'player',
+      debtorName: 'Vincent Bellucci',
+      obligationType: target.type,
+      contractOrLeaseId: `ref_${target.id}`,
+      principalCents: 5000,
+      accruedChargesCents: 0,
+      paymentsReceivedCents: 0,
+      remainingCents: 5000,
+      interestBpsWeekly: 0,
+      originalDueDay: world.day + 5,
+      mostRecentDueDay: world.day + 5,
+      dueDay: world.day + 5,
+      nextReviewDay: world.day + 5,
+      reason: `Test obligation to ${target.name}`,
+      missedPayments: 0,
+      status: 'active',
+    });
+
+    const outBefore = world.economicFlowStats?.outflowsBySector[target.id] ?? 0;
+    const repay = repayDebt(world, debtId, 5000);
+    assert.equal(repay.ok, true);
+    assert.equal(
+      world.economicFlowStats?.outflowsBySector[target.id],
+      outBefore + 5000,
+      `Repayment to ${target.id} must route directly to ${target.id} outflow sector`
+    );
+  }
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('53. unfunded named employers cannot trigger unexplained external_labor_market wage subsidies', () => {
+  const world = makeTestWorld(10053);
+  const hire = acceptEmployment(world, 'prop_halsted_grocer');
+  assert.equal(hire.ok, true);
+
+  // Drain Halsted Corner Grocer operating funds AND Helena Kowalski's personal cash to $0
+  const biz = world.businesses['biz_halsted_grocer'];
+  const owner = world.npcs[biz.ownerId];
+  executeTransfer(world, {
+    sourceAccount: `biz:${biz.id}`,
+    destinationAccount: 'external_consumer_sector',
+    amountCents: biz.operatingFundsCents,
+    category: 'bills',
+    associatedEntityId: biz.id,
+    associatedEntityName: biz.name,
+    description: 'Drain business cash to test insolvency',
+  });
+  executeTransfer(world, {
+    sourceAccount: `npc:${owner.id}`,
+    destinationAccount: 'external_consumer_sector',
+    amountCents: owner.cashCents,
+    category: 'bills',
+    associatedEntityId: owner.id,
+    associatedEntityName: owner.firstName,
+    description: 'Drain owner cash to test insolvency',
+  });
+
+  const laborInflowBefore = world.economicFlowStats?.inflowsBySector['external_labor_market'] ?? 0;
+  const playerCashBefore = world.accounts.player_cash;
+  const fatigueBefore = world.player.fatigue;
+  const shiftsBefore = world.player.employment!.shiftsCompleted;
+
+  const shift = workCurrentShift(world);
+  assert.equal(shift.ok, false, 'Insolvent named employer must reject shift instead of using external subsidy');
+  assert.equal(shift.wageCents, 0);
+  assert.equal(
+    world.economicFlowStats?.inflowsBySector['external_labor_market'] ?? 0,
+    laborInflowBefore,
+    'external_labor_market must NOT subsidize an insolvent named employer'
+  );
+  assert.equal(world.accounts.player_cash, playerCashBefore);
+  assert.equal(world.player.fatigue, fatigueBefore);
+  assert.equal(world.player.employment!.shiftsCompleted, shiftsBefore);
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('54. unfunded named contract issuers cannot trigger unrelated external_consumer_sector payouts', () => {
+  const world = makeTestWorld(10054);
+  // Accept Helena Kowalski's produce delivery contract
+  const acc = acceptContractFromNpc(world, 'npc_grocer_kowalski');
+  assert.equal(acc.ok, true);
+  const contract = acc.contract!;
+  assert.ok(contract.commodityId && contract.requiredQty, 'Grocer contract must require commodity delivery');
+
+  // Give player the required produce inventory
+  world.inventory.push({
+    commodityId: contract.commodityId,
+    quantity: contract.requiredQty,
+    unitCostCents: 3500,
+    locationPropertyId: world.player.residencePropertyId,
+  });
+
+  // Drain BOTH Helena's business (biz_halsted_grocer) AND Helena's personal cash to $0
+  const biz = world.businesses['biz_halsted_grocer'];
+  const helena = world.npcs['npc_grocer_kowalski'];
+  executeTransfer(world, {
+    sourceAccount: `biz:${biz.id}`,
+    destinationAccount: 'external_landlords',
+    amountCents: biz.operatingFundsCents,
+    category: 'rent',
+    associatedEntityId: biz.id,
+    associatedEntityName: biz.name,
+    description: 'Drain Halsted Corner Grocer funds',
+  });
+  executeTransfer(world, {
+    sourceAccount: `npc:${helena.id}`,
+    destinationAccount: 'external_landlords',
+    amountCents: helena.cashCents,
+    category: 'rent',
+    associatedEntityId: helena.id,
+    associatedEntityName: helena.firstName,
+    description: 'Drain Helena personal cash',
+  });
+
+  const extConsumerBefore = world.economicFlowStats?.inflowsBySector['external_consumer_sector'] ?? 0;
+  const playerCashBefore = world.accounts.player_cash;
+
+  const comp = completeContract(world, contract.id);
+  assert.equal(comp.ok, false, 'Unfunded contract issuer must be rejected');
+  assert.equal(
+    world.economicFlowStats?.inflowsBySector['external_consumer_sector'] ?? 0,
+    extConsumerBefore,
+    'external_consumer_sector must NEVER silently pay for a named contract issuer'
+  );
+  assert.equal(world.accounts.player_cash, playerCashBefore);
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('55. failed contract settlement preserves player inventory, fatigue, stress, skills, reputation, contract, and promise state', () => {
+  const world = makeTestWorld(10055);
+  const acc = acceptContractFromNpc(world, 'npc_grocer_kowalski');
+  assert.equal(acc.ok, true);
+  const contract = acc.contract!;
+  assert.ok(contract.commodityId && contract.requiredQty);
+  const promise = world.promises.find((p) => p.id === contract.promiseId)!;
+  assert.ok(promise);
+
+  world.inventory.push({
+    commodityId: contract.commodityId,
+    quantity: contract.requiredQty,
+    unitCostCents: 3500,
+    locationPropertyId: world.player.residencePropertyId,
+  });
+
+  // Drain issuer accounts so settlement fails
+  const biz = world.businesses['biz_halsted_grocer'];
+  const helena = world.npcs['npc_grocer_kowalski'];
+  executeTransfer(world, {
+    sourceAccount: `biz:${biz.id}`,
+    destinationAccount: 'external_landlords',
+    amountCents: biz.operatingFundsCents,
+    category: 'rent',
+    associatedEntityId: biz.id,
+    associatedEntityName: biz.name,
+    description: 'Drain biz funds',
+  });
+  executeTransfer(world, {
+    sourceAccount: `npc:${helena.id}`,
+    destinationAccount: 'external_landlords',
+    amountCents: helena.cashCents,
+    category: 'rent',
+    associatedEntityId: helena.id,
+    associatedEntityName: helena.firstName,
+    description: 'Drain Helena funds',
+  });
+
+  const snapshot = {
+    qty: world.inventory.find((i) => i.commodityId === contract.commodityId)?.quantity ?? 0,
+    fatigue: world.player.fatigue,
+    stress: world.player.stress,
+    skills: JSON.parse(JSON.stringify(world.player.skills)),
+    publicRep: world.player.publicReputation,
+    streetRep: world.player.streetReputation,
+    contractStatus: contract.status,
+    promiseStatus: promise.status,
+    trust: helena.relationshipToPlayer.trust,
+    memoriesCount: helena.memories.length,
+  };
+
+  const res = completeContract(world, contract.id);
+  assert.equal(res.ok, false);
+  assert.equal(res.hoursSpent, 0);
+  assert.equal(
+    world.inventory.find((i) => i.commodityId === contract.commodityId)?.quantity ?? 0,
+    snapshot.qty,
+    'Inventory must not be consumed on failed settlement'
+  );
+  assert.equal(world.player.fatigue, snapshot.fatigue);
+  assert.equal(world.player.stress, snapshot.stress);
+  assert.deepEqual(world.player.skills, snapshot.skills);
+  assert.equal(world.player.publicReputation, snapshot.publicRep);
+  assert.equal(world.player.streetReputation, snapshot.streetRep);
+  assert.equal(contract.status, snapshot.contractStatus);
+  assert.equal(promise.status, snapshot.promiseStatus);
+  assert.equal(helena.relationshipToPlayer.trust, snapshot.trust);
+  assert.equal(helena.memories.length, snapshot.memoriesCount);
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('56. $40 cash + $40 bank successfully pays $64 nightly obligations leaving $16 liquid and $0 arrears', () => {
+  const world = makeTestWorld(10056);
+  // Set up exact $40 cash + $40 bank ($80 total liquid) with $64 nightly obligation ($46 rent + $18 living)
+  const drain = world.accounts.player_cash - 8000;
+  if (drain > 0) {
+    executeTransfer(world, {
+      sourceAccount: 'player_cash',
+      destinationAccount: 'external_consumer_sector',
+      amountCents: drain,
+      category: 'bills',
+      associatedEntityId: 'setup',
+      associatedEntityName: 'Setup',
+      description: 'Adjust starting cash to $80',
+    });
+  }
+  const dep = transferBankFunds(world, 'deposit', 4000);
+  assert.equal(dep.ok, true);
+  assert.equal(world.accounts.player_cash, 4000);
+  assert.equal(world.accounts.player_bank, 4000);
+  assert.equal(getUpcomingObligations(world).totalCents, 6400);
+
+  // Advance across midnight (1 day)
+  advanceSimulationTime(world, 24 * 60);
+
+  const liquidAfter = world.accounts.player_cash + world.accounts.player_bank;
+  assert.equal(liquidAfter, 1600, '$80 liquid minus $64 nightly obligations must leave exact $16.00');
+  assert.equal(world.accounts.player_debts, 0, 'Zero arrears should be created when combined liquid covers bills');
+  assert.equal(world.debts.filter((d) => d.status !== 'paid').length, 0);
+  assert.equal(world.player.missedRentDays, 0);
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('57. $20 cash + $20 bank pays $40 and records ONLY the unpaid $24 of nightly obligations', () => {
+  const world = makeTestWorld(10057);
+  const drain = world.accounts.player_cash - 4000;
+  if (drain > 0) {
+    executeTransfer(world, {
+      sourceAccount: 'player_cash',
+      destinationAccount: 'external_consumer_sector',
+      amountCents: drain,
+      category: 'bills',
+      associatedEntityId: 'setup',
+      associatedEntityName: 'Setup',
+      description: 'Adjust starting cash to $40',
+    });
+  }
+  transferBankFunds(world, 'deposit', 2000);
+  assert.equal(world.accounts.player_cash, 2000);
+  assert.equal(world.accounts.player_bank, 2000);
+  assert.equal(getUpcomingObligations(world).totalCents, 6400); // $46 rent + $18 living
+
+  advanceSimulationTime(world, 24 * 60);
+
+  assert.equal(world.accounts.player_cash + world.accounts.player_bank, 0, 'All $40 liquid must be applied');
+  assert.equal(world.accounts.player_debts, 2400, 'ONLY the unpaid $24.00 shortfall may become arrears');
+  const rentDebt = world.debts.find((d) => d.obligationType === 'rent_arrears');
+  const livingDebt = world.debts.find((d) => d.obligationType === 'living_arrears');
+  assert.equal(rentDebt?.remainingCents, 600, 'Rent arrears should be exact $6.00 ($46 - $40 paid)');
+  assert.equal(livingDebt?.remainingCents, 1800, 'Living arrears should be exact $18.00');
+  assert.equal(world.player.missedRentDays, 1);
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('58. partial rent payments record only the unpaid rent arrears and increment missed-rent progression', () => {
+  const world = makeTestWorld(10058);
+  // Leave player with exactly $30 cash and $0 bank against $46 daily rent + $18 living
+  executeTransfer(world, {
+    sourceAccount: 'player_cash',
+    destinationAccount: 'external_consumer_sector',
+    amountCents: world.accounts.player_cash - 3000,
+    category: 'bills',
+    associatedEntityId: 'setup',
+    associatedEntityName: 'Setup',
+    description: 'Leave $30 cash for partial rent test',
+  });
+
+  advanceSimulationTime(world, 24 * 60);
+
+  // Player's residential landlord received the exact $30.00 partial rent payment
+  const playerRentEntry = world.ledger.find(
+    (e) =>
+      e.category === 'rent' &&
+      e.sourceAccount === 'player_cash' &&
+      e.destinationAccount === 'external_landlords'
+  );
+  assert.ok(playerRentEntry, 'Partial residential rent ledger entry must exist');
+  assert.equal(
+    playerRentEntry!.amountCents,
+    3000,
+    'Residential landlord must receive the exact $30.00 partial rent payment'
+  );
+  const rentDebt = world.debts.find((d) => d.obligationType === 'rent_arrears');
+  assert.ok(rentDebt);
+  assert.equal(rentDebt!.remainingCents, 1600, 'Only the $16.00 unpaid rent remainder should become rent arrears');
+  assert.equal(world.player.missedRentDays, 1, 'Partial unpaid rent must still advance missedRentDays');
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('59. debt extension fee negotiated via representative broker routes to the actual business creditor account', () => {
+  const world = makeTestWorld(10059);
+  const fultonProp = world.properties['prop_fulton_cold_storage'];
+  const fultonBiz = world.businesses['biz_fulton_warehouse'];
+  const sal = world.npcs['npc_romano_broker'];
+  const offer = fultonProp.activeOffer!;
+
+  // Create trade credit owed to Fulton Cold Storage via representative Sal Bellomo
+  const buyRes = buyCommodity(world, {
+    commodityId: offer.commodityId,
+    quantity: 2,
+    unitPriceCents: offer.unitPriceCents,
+    expectedOfferId: offer.id,
+    expectedOfferVersion: offer.offerVersion ?? 1,
+    expectedUnitPriceCents: offer.unitPriceCents,
+    sellerId: offer.brokerNpcId,
+    sellerName: 'Sal Bellomo',
+    counterpartyAccountId: offer.counterpartyAccountId,
+    propertyId: fultonProp.id,
+    onCredit: true,
+  });
+  assert.equal(buyRes.ok, true);
+
+  const fultonBefore = fultonBiz.operatingFundsCents;
+  const salBefore = sal.cashCents;
+  const debt = world.debts.find((d) => d.creditorId === 'biz_fulton_warehouse')!;
+  const origDue = debt.dueDay;
+
+  const session = startNegotiation(world, {
+    npcId: sal.id,
+    kind: 'debt_extension',
+    basePriceCents: 2500,
+    quantity: 1,
+  })!;
+  const extRes = evaluateNegotiationMove(world, session, 'accept');
+  assert.equal(extRes.completedTrade, true);
+  assert.equal(debt.dueDay, origDue + 7);
+  assert.equal(fultonBiz.operatingFundsCents, fultonBefore + 2500, 'Extension fee must go to Fulton Cold Storage');
+  assert.equal(sal.cashCents, salBefore, 'Representative broker personal cash must remain unchanged');
+  assert.equal(reconcileWorldEconomy(world).reconciliationDifferenceCents, 0);
+});
+
+test('60. updated debt records and v1/v2/v3 saves survive migrateWorldState round-trip with exact creditor ownership', () => {
+  const world = makeTestWorld(10060);
+  // Add business trade credit, org loan, and external arrears
+  world.debts.push(
+    {
+      id: 'debt_biz_roundtrip',
+      creditorId: 'biz_fulton_warehouse',
+      creditorName: 'Fulton Cold Storage',
+      creditorAccountId: 'biz:biz_fulton_warehouse',
+      representativeNpcId: 'npc_romano_broker',
+      debtorId: 'player',
+      debtorName: 'Vincent Bellucci',
+      obligationType: 'trade_credit',
+      contractOrLeaseId: 'trade_rt_1',
+      principalCents: 7000,
+      accruedChargesCents: 0,
+      paymentsReceivedCents: 0,
+      remainingCents: 7000,
+      interestBpsWeekly: 600,
+      originalDueDay: 5,
+      mostRecentDueDay: 5,
+      dueDay: 5,
+      nextReviewDay: 5,
+      reason: 'Trade credit test',
+      missedPayments: 0,
+      status: 'active',
+    },
+    {
+      id: 'debt_org_roundtrip',
+      creditorId: 'org_moretti',
+      creditorName: 'Moretti Syndicate',
+      creditorAccountId: 'org:org_moretti',
+      representativeNpcId: 'npc_moretti_capo',
+      debtorId: 'player',
+      debtorName: 'Vincent Bellucci',
+      obligationType: 'personal_loan',
+      contractOrLeaseId: 'loan_rt_1',
+      principalCents: 20000,
+      accruedChargesCents: 0,
+      paymentsReceivedCents: 0,
+      remainingCents: 20000,
+      interestBpsWeekly: 800,
+      originalDueDay: 8,
+      mostRecentDueDay: 8,
+      dueDay: 8,
+      nextReviewDay: 8,
+      reason: 'Family note test',
+      missedPayments: 0,
+      status: 'active',
+    },
+    {
+      id: 'debt_legacy_no_account',
+      creditorId: 'npc_romano_broker',
+      creditorName: 'Sal Bellomo',
+      debtorId: 'player',
+      debtorName: 'Vincent Bellucci',
+      obligationType: 'personal_loan',
+      principalCents: 5000,
+      remainingCents: 5000,
+      interestBpsWeekly: 500,
+      dueDay: 10,
+      reason: 'Legacy v2 personal debt without creditorAccountId',
+      missedPayments: 0,
+      status: 'active',
+    }
+  );
+
+  const serialized = JSON.parse(JSON.stringify(world));
+  // Simulate a pre-0.1.3a save missing merchandiseStock on properties
+  delete serialized.properties['prop_moretti_imports'].merchandiseStock;
+
+  const migrated = migrateWorldState(serialized);
+  const bizDebt = migrated.debts.find((d) => d.id === 'debt_biz_roundtrip')!;
+  const orgDebt = migrated.debts.find((d) => d.id === 'debt_org_roundtrip')!;
+  const legacyDebt = migrated.debts.find((d) => d.id === 'debt_legacy_no_account')!;
+
+  assert.equal(bizDebt.creditorAccountId, 'biz:biz_fulton_warehouse');
+  assert.equal(bizDebt.representativeNpcId, 'npc_romano_broker');
+  assert.equal(orgDebt.creditorAccountId, 'org:org_moretti');
+  assert.equal(orgDebt.representativeNpcId, 'npc_moretti_capo');
+  assert.equal(legacyDebt.creditorAccountId, 'npc:npc_romano_broker', 'Legacy NPC debt backfills npc:* without altering ownership');
+  assert.equal(
+    migrated.properties['prop_moretti_imports'].merchandiseStock?.['olive_oil'],
+    migrated.properties['prop_moretti_imports'].activeOffer?.quantityAvailable,
+    'Migration backfills physical merchandiseStock from active sell_to_player offer'
+  );
+  assert.equal(reconcileWorldEconomy(migrated).reconciliationDifferenceCents, 0);
+});
+
+test('61. end-to-end reliability suite across trades, credit, contracts, employment, repayment, and combined bills reconciles to exact $0.00', () => {
+  const world = makeTestWorld(10061);
+
+  // 1. Work a funded shift
+  assert.equal(acceptEmployment(world, 'prop_halsted_grocer').ok, true);
+  assert.equal(workCurrentShift(world).ok, true);
+
+  // 2. Buy wholesale on credit from Fulton Cold Storage, then repay business directly
+  const fultonProp = world.properties['prop_fulton_cold_storage'];
+  const fultonOffer = fultonProp.activeOffer!;
+  assert.equal(
+    buyCommodity(world, {
+      commodityId: fultonOffer.commodityId,
+      quantity: 2,
+      unitPriceCents: fultonOffer.unitPriceCents,
+      expectedOfferId: fultonOffer.id,
+      expectedOfferVersion: fultonOffer.offerVersion ?? 1,
+      expectedUnitPriceCents: fultonOffer.unitPriceCents,
+      sellerId: fultonOffer.brokerNpcId,
+      sellerName: 'Sal Bellomo',
+      counterpartyAccountId: fultonOffer.counterpartyAccountId,
+      propertyId: fultonProp.id,
+      onCredit: true,
+    }).ok,
+    true
+  );
+
+  // 3. Negotiate a sale of the 2 produce units to Halsted Corner Grocer (make room first)
+  world.businesses['biz_halsted_grocer'].inputStock = 18;
+  const grocerProp = world.properties['prop_halsted_grocer'];
+  const grocerOffer = grocerProp.activeOffer!;
+  const sellSession = startNegotiation(world, {
+    npcId: grocerOffer.brokerNpcId,
+    kind: 'trade_sell',
+    propertyId: grocerProp.id,
+    commodityId: grocerOffer.commodityId,
+    quantity: 2,
+    basePriceCents: grocerOffer.unitPriceCents,
+  })!;
+  assert.equal(evaluateNegotiationMove(world, sellSession, 'accept').completedTrade, true);
+
+  // 4. Repay Fulton Cold Storage trade credit
+  const tcDebt = world.debts.find((d) => d.obligationType === 'trade_credit')!;
+  assert.equal(repayDebt(world, tcDebt.id, tcDebt.remainingCents).ok, true);
+
+  // 5. Split cash & bank, then cross 3 days of combined nightly bill settlement
+  assert.equal(transferBankFunds(world, 'deposit', Math.floor(world.accounts.player_cash / 2)).ok, true);
+  advanceSimulationTime(world, 3 * 24 * 60);
+
+  // 6. Verify exact $0.00 reconciliation across all tracked entities
+  const rec = reconcileWorldEconomy(world);
+  assert.equal(rec.reconciliationDifferenceCents, 0, 'Every financial flow must reconcile to exact $0.00');
+});
+

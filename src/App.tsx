@@ -286,6 +286,7 @@ export default function App() {
               quantity,
               unitPriceCents: offer.unitPriceCents,
               expectedUnitPriceCents: offer.unitPriceCents,
+              expectedOfferId: offer.id,
               expectedOfferVersion: offer.offerVersion ?? 1,
               sellerId: offer.brokerNpcId,
               sellerName: brokerName,
@@ -300,6 +301,7 @@ export default function App() {
               quantity,
               unitPriceCents: offer.unitPriceCents,
               expectedUnitPriceCents: offer.unitPriceCents,
+              expectedOfferId: offer.id,
               expectedOfferVersion: offer.offerVersion ?? 1,
               buyerId: offer.brokerNpcId,
               buyerName: brokerName,
@@ -345,6 +347,8 @@ export default function App() {
       setSelectedNpcId(offer.brokerNpcId);
       setActiveNegotiation(session);
       setActiveTab('people');
+    } else {
+      showToast('This property offer is no longer active or has insufficient stock.', 'error');
     }
   };
 
@@ -603,21 +607,27 @@ export default function App() {
     const npc = world.npcs[npcId];
     if (!npc) return;
     const workProp = npc.workPropertyId ? world.properties[npc.workPropertyId] : null;
-    const commId: CommodityId = workProp?.activeOffer?.commodityId ?? 'olive_oil';
-    const comm = world.market[commId];
+    const offer = workProp?.activeOffer ?? null;
+    if (!workProp || !offer || offer.quantityAvailable <= 0 || world.day > offer.expiresDay) {
+      showToast(`${npc.firstName} has no active wholesale offer to negotiate right now.`, 'error');
+      return;
+    }
+    const qty = Math.min(3, offer.quantityAvailable);
     const session = startNegotiation(world, {
       npcId,
-      kind: workProp?.activeOffer?.side === 'buy_from_player' ? 'trade_sell' : 'trade_buy',
-      propertyId: workProp?.id ?? null,
-      commodityId: commId,
-      quantity: 3,
-      basePriceCents: workProp?.activeOffer?.unitPriceCents ?? comm.currentPriceCents,
-      isUnderground: comm.isRestricted,
-      heatImpact: comm.isRestricted ? 6 : 0,
+      kind: offer.side === 'buy_from_player' ? 'trade_sell' : 'trade_buy',
+      propertyId: workProp.id,
+      commodityId: offer.commodityId,
+      quantity: qty,
+      basePriceCents: offer.unitPriceCents,
+      isUnderground: offer.isUnderground,
+      heatImpact: offer.heatImpact,
     });
     if (session) {
       audioEngine.playPaperTurn();
       setActiveNegotiation(session);
+    } else {
+      showToast(`${npc.firstName}'s wholesale offer is no longer available.`, 'error');
     }
   };
 
@@ -747,7 +757,9 @@ export default function App() {
 
   const handleStartDebtExtension = (npcId: string) => {
     if (!world) return;
-    const debt = world.debts.find((d) => d.status === 'active' && d.creditorId === npcId);
+    const debt = world.debts.find(
+      (d) => d.status === 'active' && (d.creditorId === npcId || d.representativeNpcId === npcId)
+    );
     if (!debt) {
       showToast('No active debt found with this contact.', 'error');
       return;

@@ -2137,7 +2137,8 @@ function buildPropertiesAndBusinesses(
 
   const properties: Record<string, Property> = {};
   for (const p of propertiesList) {
-    // Wire explicit counterparty accounts & version tags on seeded offers
+    p.merchandiseStock = p.merchandiseStock ?? {};
+    // Wire explicit counterparty accounts, stock backing & version tags on seeded offers
     if (p.activeOffer) {
       p.activeOffer.offerVersion = 1;
       if (!p.activeOffer.counterpartyAccountId) {
@@ -2152,6 +2153,10 @@ function buildPropertiesAndBusinesses(
         } else {
           p.activeOffer.counterpartyAccountId = 'external_consumer_sector';
         }
+      }
+      if (p.activeOffer.side === 'sell_to_player') {
+        p.activeOffer.stockSource = 'property_merchandise';
+        p.merchandiseStock[p.activeOffer.commodityId] = p.activeOffer.quantityAvailable;
       }
     }
     properties[p.id] = p;
@@ -2286,6 +2291,15 @@ function buildPropertiesAndBusinesses(
     };
   }
 
+  for (const prop of Object.values(properties)) {
+    const linkedBiz = prop.businessId ? businesses[prop.businessId] : null;
+    const merchUnits = Object.values(prop.merchandiseStock ?? {}).reduce(
+      (sum, qty) => sum + (typeof qty === 'number' && qty > 0 ? qty : 0),
+      0
+    );
+    prop.storageUsed = (linkedBiz ? linkedBiz.inputStock : 0) + merchUnits;
+  }
+
   return { properties, businesses };
 }
 
@@ -2345,6 +2359,8 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
       id: 'debt_initial_1',
       creditorId,
       creditorName: bg.startingDebtCreditor ?? 'Local Creditor',
+      creditorAccountId: `npc:${creditorId}`,
+      representativeNpcId: creditorId,
       debtorId: 'player',
       debtorName: `${input.firstName} ${input.lastName}`,
       obligationType: 'personal_loan',

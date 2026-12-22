@@ -5,7 +5,7 @@
 
 import React, { useEffect } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
-import { GENERATED_ASSETS } from '../core/config';
+import { GAME_CONFIG, GENERATED_ASSETS } from '../core/config';
 import { formatCents } from '../core/money';
 import type { WorldState } from '../core/types';
 import { MadeLogoSvg } from './VintageArt';
@@ -141,7 +141,7 @@ export function TitleScreen({
       {/* Single flat, borderless control hint in bottom safe margin */}
       <footer className="relative z-10 px-6 pb-5 pt-2 flex flex-wrap items-center justify-between gap-4 text-xs font-typewriter text-[#D2B47A]/75">
         <span>Enter / Space Start · M Mute · Click Properties & Dossiers to Act</span>
-        <span>Alpha 0.1.3 · Local Profile</span>
+        <span>{GAME_CONFIG.appVersionLabel} · Local Profile</span>
       </footer>
     </main>
   );
