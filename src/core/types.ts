@@ -563,20 +563,142 @@ export interface NPCMemory {
   financialImpactCents: number;
 }
 
+export type NPCDetailTier = 'major' | 'secondary' | 'abstract';
+
+export interface NPCNeeds {
+  financialSecurity: number; // 0..100 (100 = secure, 0 = severe crisis)
+  rest: number; // 0..100
+  health: number; // 0..100
+  socialBelonging: number; // 0..100
+  stability: number; // 0..100
+  advancement: number; // 0..100
+  familyObligation: number; // 0..100
+  reputation: number; // 0..100
+  independence: number; // 0..100
+}
+
+export type NPCGoalType =
+  | 'financial_security'
+  | 'career_advancement'
+  | 'business_expansion'
+  | 'debt_repayment'
+  | 'personal_safety'
+  | 'family_loyalty'
+  | 'law_enforcement'
+  | 'revenge'
+  | 'secure_employment'
+  | 'build_savings'
+  | 'maintain_housing'
+  | 'improve_skill'
+  | 'purchase_asset'
+  | 'develop_business'
+  | 'maintain_reputation'
+  | 'org_responsibility'
+  | 'recover_hardship'
+  | 'improve_relationship';
+
 export interface NPCGoal {
   id: string;
-  type:
-    | 'financial_security'
-    | 'career_advancement'
-    | 'business_expansion'
-    | 'debt_repayment'
-    | 'personal_safety'
-    | 'family_loyalty'
-    | 'law_enforcement'
-    | 'revenge';
+  type: NPCGoalType;
   label: string;
   priority: number; // 1..100
   progress: number; // 0..100
+  status?: 'active' | 'completed' | 'failed' | 'abandoned';
+  targetValue?: number;
+  deadlineDay?: number;
+  createdDay?: number;
+  completedDay?: number | null;
+  relatedEntityId?: string | null;
+}
+
+export type NPCScheduleActivity =
+  | 'sleeping'
+  | 'working'
+  | 'resting'
+  | 'shopping'
+  | 'traveling'
+  | 'meeting'
+  | 'managing_assets'
+  | 'pursuing_goal'
+  | 'paying_obligations'
+  | 'socializing';
+
+export interface NPCScheduleBlock {
+  activity: NPCScheduleActivity;
+  hours: number;
+  locationPropertyId: string | null;
+  neighborhoodId: NeighborhoodId;
+  label: string;
+}
+
+export interface NPCSchedule {
+  day: number;
+  totalHoursBudget: number;
+  hoursAllocated: number;
+  currentActivity: NPCScheduleActivity;
+  currentLabel: string;
+  blocks: NPCScheduleBlock[];
+}
+
+export interface NPCEmploymentRecord {
+  employerType: 'business' | 'organization' | 'civic' | 'self_employed' | 'unemployed';
+  employerId: string | null;
+  propertyId: string | null;
+  title: string;
+  dailyWageCents: number;
+  daysEmployed: number;
+  missedPaydays: number;
+  unemployedDays: number;
+}
+
+export interface NPCInventoryLot {
+  commodityId: CommodityId;
+  quantity: number;
+  avgCostCents: number;
+}
+
+export interface NPCAdaptivePreferences {
+  commerceConfidence: number; // -30..+30
+  careerConfidence: number; // -30..+30
+  riskAppetiteBias: number; // -25..+25
+  creditCaution: number; // -25..+25
+  stabilityPriorityBias: number; // -25..+25
+  preferredCommodities: Partial<Record<CommodityId, number>>; // -20..+20
+  lastUpdatedDay: number;
+}
+
+export interface NPCDecisionRecord {
+  day: number;
+  goalId: string | null;
+  action: string;
+  contextSummary: string;
+  expectedBenefit: number;
+  outcome: 'success' | 'partial' | 'failed' | 'deferred';
+  cashDeltaCents: number;
+  prefDeltaSummary: string;
+}
+
+export interface NPCSimulationMetrics {
+  totalWagesPaidCents: number;
+  totalLivingPaidCents: number;
+  totalRentPaidCents: number;
+  totalDebtPaidCents: number;
+  totalAutonomousTrades: number;
+  totalAutonomousTradeVolumeCents: number;
+  totalEmploymentChanges: number;
+  totalGoalsCompleted: number;
+  totalGoalsFailed: number;
+  totalGoalsAbandoned: number;
+  totalHardshipEpisodes: number;
+  actionCounts: Record<string, number>;
+}
+
+export interface AbstractDistrictPopulation {
+  residents: number;
+  employedPct: number;
+  averageSavingsCents: number;
+  hardshipPct: number;
+  lastUpdatedDay: number;
 }
 
 export interface DirectionalRelationship {
@@ -632,6 +754,24 @@ export interface NPC {
   partnerReliabilityEstimate: number; // 0..100
   status: 'active' | 'imprisoned' | 'deceased';
   bioNote: string;
+  // Alpha 0.2.0 Autonomous NPC Intelligence fields (optional for backwards save compatibility)
+  detailTier?: NPCDetailTier;
+  needs?: NPCNeeds;
+  schedule?: NPCSchedule;
+  employment?: NPCEmploymentRecord;
+  dailyLivingCostCents?: number;
+  dailyRentCents?: number;
+  housingStatus?: 'housed' | 'struggling' | 'precarious';
+  storageCapacity?: number;
+  inventory?: NPCInventoryLot[];
+  assetValueCents?: number;
+  skillLevel?: number;
+  adaptivePrefs?: NPCAdaptivePreferences;
+  recentActions?: string[];
+  decisionHistory?: NPCDecisionRecord[];
+  goalsCompletedCount?: number;
+  goalsFailedCount?: number;
+  lastDecisionDay?: number;
 }
 
 export interface Organization {
@@ -847,6 +987,8 @@ export interface WorldState {
   settings: WorldSettings;
   rngState: number;
   economicFlowStats?: EconomicFlowStats;
+  npcSimulationMetrics?: NPCSimulationMetrics;
+  abstractDistrictPopulations?: Partial<Record<NeighborhoodId, AbstractDistrictPopulation>>;
   pendingDecisions?: PendingDecision[];
   pendingReturnSummary: OfflineReturnSummary | null;
   tutorialStep: number; // 0..4, 4 = complete

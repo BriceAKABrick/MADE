@@ -7,11 +7,14 @@ import React, { useEffect } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { GAME_CONFIG, GENERATED_ASSETS } from '../core/config';
 import { formatCents } from '../core/money';
+import type { SaveCoordinatorStatus } from '../core/saveCoordinator';
 import type { WorldState } from '../core/types';
 import { MadeLogoSvg } from './VintageArt';
 
 interface TitleScreenProps {
   savedWorld: WorldState | null;
+  saveStatus: SaveCoordinatorStatus;
+  isLoadingSave: boolean;
   muted: boolean;
   onToggleMute: () => void;
   onNewLife: () => void;
@@ -21,6 +24,8 @@ interface TitleScreenProps {
 
 export function TitleScreen({
   savedWorld,
+  saveStatus,
+  isLoadingSave,
   muted,
   onToggleMute,
   onNewLife,
@@ -29,6 +34,7 @@ export function TitleScreen({
 }: TitleScreenProps) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isLoadingSave) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         if (savedWorld) {
@@ -42,7 +48,13 @@ export function TitleScreen({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [savedWorld, onContinue, onNewLife, onToggleMute]);
+  }, [savedWorld, isLoadingSave, onContinue, onNewLife, onToggleMute]);
+
+  const showRecoveryNotice =
+    saveStatus.phase === 'corrupted' ||
+    saveStatus.phase === 'unsupported_version' ||
+    saveStatus.phase === 'unavailable' ||
+    saveStatus.recoveredFromBackup;
 
   return (
     <main className="relative min-h-[100dvh] w-full overflow-x-hidden overflow-y-auto bg-[#160D0A] text-[#E7D2AB] flex flex-col justify-between">
@@ -98,26 +110,49 @@ export function TitleScreen({
             </p>
           </div>
 
-          <div className="flex flex-col gap-3 max-w-xs">
-            {savedWorld && (
+          {showRecoveryNotice && saveStatus.errorMessage && (
+            <div
+              data-testid="title-recovery-notice"
+              className="mb-4 max-w-sm p-3 bg-[#3E1316]/90 border border-[#D2B47A]/60 text-xs font-typewriter text-[#F2E3C5] leading-snug space-y-2"
+            >
+              <p>{saveStatus.errorMessage}</p>
               <button
                 type="button"
-                data-start="true"
-                onClick={onContinue}
-                className="w-full min-h-[52px] px-6 py-3 bg-[#651D20] hover:bg-[#7A2428] border border-[#D2B47A]/75 text-[#F2E3C5] font-display tracking-[0.18em] text-base transition-colors text-left flex items-center justify-between shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
+                onClick={onOpenSettings}
+                className="min-h-[44px] px-3 bg-[#24140F] border border-[#D2B47A]/60 text-[#D2B47A] uppercase text-[11px]"
               >
-                <span>CONTINUE</span>
-                <span className="font-typewriter text-xs text-[#E7D2AB]/90 tabular-nums">
-                  Day {savedWorld.day} · {formatCents(savedWorld.accounts.player_cash)}
-                </span>
+                Open Save Recovery Options
               </button>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-3 max-w-xs">
+            {isLoadingSave ? (
+              <div className="w-full min-h-[52px] px-6 py-3 bg-[#24140F]/85 border border-[#B99254]/45 text-[#D2B47A] font-typewriter text-xs flex items-center">
+                Checking local Chicago ledger…
+              </div>
+            ) : (
+              savedWorld && (
+                <button
+                  type="button"
+                  data-start="true"
+                  onClick={onContinue}
+                  className="w-full min-h-[52px] px-6 py-3 bg-[#651D20] hover:bg-[#7A2428] border border-[#D2B47A]/75 text-[#F2E3C5] font-display tracking-[0.18em] text-base transition-colors text-left flex items-center justify-between shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
+                >
+                  <span>CONTINUE</span>
+                  <span className="font-typewriter text-xs text-[#E7D2AB]/90 tabular-nums">
+                    Day {savedWorld.day} · {formatCents(savedWorld.accounts.player_cash)}
+                  </span>
+                </button>
+              )
             )}
 
             <button
               type="button"
-              data-start={savedWorld ? undefined : 'true'}
+              disabled={isLoadingSave}
+              data-start={!isLoadingSave && !savedWorld ? 'true' : undefined}
               onClick={onNewLife}
-              className={`w-full min-h-[52px] px-6 py-3 font-display tracking-[0.18em] text-base transition-colors text-left flex items-center justify-between ${
+              className={`w-full min-h-[52px] px-6 py-3 font-display tracking-[0.18em] text-base transition-colors text-left flex items-center justify-between disabled:opacity-60 ${
                 savedWorld
                   ? 'bg-[#24140F]/90 hover:bg-[#311B14] border border-[#B99254]/55 text-[#E7D2AB]'
                   : 'bg-[#651D20] hover:bg-[#7A2428] border border-[#D2B47A]/75 text-[#F2E3C5] shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
@@ -141,10 +176,10 @@ export function TitleScreen({
       {/* Single flat, borderless control hint in bottom safe margin */}
       <footer className="relative z-10 px-5 sm:px-6 pt-2 pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs font-typewriter text-[#D2B47A]/80">
         <span className="hidden sm:inline">
-          Enter / Space Start · M Mute · Click Properties & Dossiers to Act
+          Enter / Space Start · M Mute · Click Properties &amp; Dossiers to Act
         </span>
         <span className="sm:hidden">
-          Tap Properties & Dossiers to Act · Pinch Map to Zoom
+          Tap Properties &amp; Dossiers to Act · Pinch Map to Zoom
         </span>
         <span>{GAME_CONFIG.appVersionLabel} · Local Profile</span>
       </footer>

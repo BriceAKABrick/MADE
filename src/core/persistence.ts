@@ -12,6 +12,8 @@ import {
   syncPlayerBusinessFundsAccount,
   syncPropertyStorageUsed,
 } from './money';
+import { ensureAllNpcIntelligence } from './npcIntelligence';
+import { cloneWorldState } from './simulationClock';
 import type {
   CommodityId,
   DebtObligationType,
@@ -30,17 +32,59 @@ export interface SaveStatusInfo {
   cloudStatusLabel: string;
 }
 
-function isValidWorldState(data: unknown): data is WorldState {
-  if (!data || typeof data !== 'object') return false;
+export interface WorldValidationResult {
+  valid: boolean;
+  unsupportedFutureVersion?: number;
+  reason?: string;
+}
+
+export function validateWorldState(data: unknown): WorldValidationResult {
+  if (!data || typeof data !== 'object') {
+    return { valid: false, reason: 'Snapshot is not a valid object.' };
+  }
   const obj = data as Partial<WorldState>;
-  return (
-    typeof obj.worldSeed === 'number' &&
-    typeof obj.day === 'number' &&
-    Boolean(obj.player?.firstName) &&
-    Boolean(obj.accounts) &&
-    Boolean(obj.neighborhoods) &&
-    Boolean(obj.market)
-  );
+  if (typeof obj.saveVersion === 'number' && obj.saveVersion > GAME_CONFIG.saveVersion) {
+    return {
+      valid: false,
+      unsupportedFutureVersion: obj.saveVersion,
+      reason: `Unsupported future save schema v${obj.saveVersion} (max supported: v${GAME_CONFIG.saveVersion}).`,
+    };
+  }
+  if (typeof obj.worldSeed !== 'number' || !Number.isFinite(obj.worldSeed)) {
+    return { valid: false, reason: 'Missing or invalid worldSeed.' };
+  }
+  if (typeof obj.day !== 'number' || !Number.isFinite(obj.day) || obj.day < 1) {
+    return { valid: false, reason: 'Missing or invalid day counter.' };
+  }
+  if (!obj.player || typeof obj.player.firstName !== 'string' || !obj.player.firstName.trim()) {
+    return { valid: false, reason: 'Missing player profile.' };
+  }
+  if (
+    !obj.accounts ||
+    typeof obj.accounts.player_cash !== 'number' ||
+    !Number.isFinite(obj.accounts.player_cash) ||
+    typeof obj.accounts.player_bank !== 'number' ||
+    !Number.isFinite(obj.accounts.player_bank)
+  ) {
+    return { valid: false, reason: 'Missing or corrupted financial accounts.' };
+  }
+  if (!obj.neighborhoods || typeof obj.neighborhoods !== 'object') {
+    return { valid: false, reason: 'Missing Chicago neighborhoods.' };
+  }
+  if (!obj.market || typeof obj.market !== 'object') {
+    return { valid: false, reason: 'Missing commodity markets.' };
+  }
+  if (!obj.properties || typeof obj.properties !== 'object') {
+    return { valid: false, reason: 'Missing Chicago properties.' };
+  }
+  if (!obj.npcs || typeof obj.npcs !== 'object') {
+    return { valid: false, reason: 'Missing NPC directory.' };
+  }
+  return { valid: true };
+}
+
+function isValidWorldState(data: unknown): data is WorldState {
+  return validateWorldState(data).valid;
 }
 
 function inferDebtObligationType(debt: DebtRecord): DebtObligationType {
@@ -87,7 +131,7 @@ function inferDebtObligationType(debt: DebtRecord): DebtObligationType {
  * total remaining cents, and initializes Alpha 0.1.3 economic flow tracking & market fields.
  */
 export function migrateWorldState(raw: WorldState): WorldState {
-  const cloned = JSON.parse(JSON.stringify(raw)) as WorldState;
+  const cloned = cloneWorldState(raw);
   const fromVersion = typeof cloned.saveVersion === 'number' ? cloned.saveVersion : 1;
 
   const migrated: WorldState = {
@@ -382,6 +426,9 @@ export function migrateWorldState(raw: WorldState): WorldState {
   } else if (!Array.isArray(migrated.economicFlowStats.processedTxIds)) {
     migrated.economicFlowStats.processedTxIds = [];
   }
+
+  // 6. Backfill Alpha 0.2.0 autonomous NPC intelligence state cleanly
+  ensureAllNpcIntelligence(migrated);
 
   return migrated;
 }

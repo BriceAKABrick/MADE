@@ -6,6 +6,7 @@
 
 import { BACKGROUNDS, BUSINESS_TYPE_CONFIGS, COMMODITIES, GAME_CONFIG } from './config';
 import { computeMarketQuotes, computeTrackedWorldSupplyCents, ensureIntCents } from './money';
+import { ensureAllNpcIntelligence } from './npcIntelligence';
 import { SeededRNG } from './rng';
 import type {
   BackgroundId,
@@ -2668,5 +2669,6 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
     processedTxIds: ['tx_init_1'],
   };
 
+  ensureAllNpcIntelligence(world);
   return world;
 }

@@ -9,6 +9,7 @@ import { ClipboardCheck, Handshake, MessageSquare, Scale, Shield, Users } from '
 import { getAvailableContractForNpc } from '../core/contracts';
 import { formatCents, getUpcomingObligations } from '../core/money';
 import { canAccessNPC, getRelationshipLabel } from '../core/npcEngine';
+import { getObservableNpcSummary } from '../core/npcIntelligence';
 import type { NegotiationSession, NPC, WorldState } from '../core/types';
 import { VintagePortrait } from './VintageArt';
 
@@ -410,9 +411,25 @@ export function PeopleScreen({
                 </div>
               </div>
 
-              {/* Bio & Last Learned Reason */}
+              {/* Bio, Observable Daily Routine & Last Learned Reason */}
               <div className="space-y-2 text-xs leading-relaxed text-[#261B16]/90">
                 <p>{selectedNpc.bioNote}</p>
+                {(() => {
+                  const obs = getObservableNpcSummary(world, selectedNpc);
+                  return (
+                    <div className="bg-[#F2E3C5]/80 border border-[#261B16]/25 p-3 font-typewriter text-[11px] space-y-1">
+                      <div>
+                        <span className="text-[#651D20] uppercase">Work:</span> {obs.employmentCue}
+                      </div>
+                      <div>
+                        <span className="text-[#651D20] uppercase">Observed Activity:</span> {obs.activityCue}
+                      </div>
+                      <div>
+                        <span className="text-[#651D20] uppercase">Street Impression:</span> {obs.footingCue}
+                      </div>
+                    </div>
+                  );
+                })()}
                 <p className="font-typewriter text-[11px] text-[#261B16]/70">
                   Last Note (Day {rel.lastInteractionDay}): {rel.lastChangeReason}
                 </p>

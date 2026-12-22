@@ -1692,12 +1692,48 @@ export function processDailyBusinesses(
     let rentActuallyPaid = 0;
 
     // Pay payroll from business account ONLY (never auto-spend owner personal cash!)
+    // Distribute funded wages to named NPCs employed at this business first, then remainder to external staff.
     const payPayroll = Math.min(Math.max(0, biz.operatingFundsCents), payrollDue);
-    if (payPayroll > 0) {
+    let remainingPayrollPool = payPayroll;
+    const namedEmployees = Object.values(state.npcs).filter(
+      (n) =>
+        n.status === 'active' &&
+        n.employment?.employerType === 'business' &&
+        n.employment.employerId === biz.id
+    );
+    for (const empNpc of namedEmployees) {
+      const targetWage = ensureIntCents(empNpc.employment?.dailyWageCents ?? 5500);
+      const actualWage = Math.min(remainingPayrollPool, targetWage);
+      if (actualWage > 0) {
+        const wtx = executeTransfer(state, {
+          sourceAccount: `biz:${biz.id}`,
+          destinationAccount: `npc:${empNpc.id}`,
+          amountCents: actualWage,
+          category: 'payroll',
+          associatedEntityId: biz.id,
+          associatedEntityName: biz.name,
+          description: `Daily wages to ${empNpc.firstName} ${empNpc.lastName} — ${biz.name}`,
+          recordInPlayerLedger: biz.ownerId === 'player',
+        });
+        if (wtx.ok) {
+          remainingPayrollPool -= actualWage;
+          if (empNpc.employment) {
+            empNpc.employment.daysEmployed += 1;
+            empNpc.employment.missedPaydays = actualWage < targetWage ? empNpc.employment.missedPaydays + 1 : 0;
+          }
+          if (state.npcSimulationMetrics) {
+            state.npcSimulationMetrics.totalWagesPaidCents += actualWage;
+          }
+        }
+      } else if (empNpc.employment) {
+        empNpc.employment.missedPaydays += 1;
+      }
+    }
+    if (remainingPayrollPool > 0) {
       executeTransfer(state, {
         sourceAccount: `biz:${biz.id}`,
         destinationAccount: 'external_labor_market',
-        amountCents: payPayroll,
+        amountCents: remainingPayrollPool,
         category: 'payroll',
         associatedEntityId: biz.id,
         associatedEntityName: biz.name,

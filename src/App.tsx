@@ -40,74 +40,44 @@ import {
   startNegotiation,
 } from './core/npcEngine';
 import {
-  clearLocalSave,
-  importWorldJson,
-  loadWorldLocally,
-  saveWorldLocally,
-} from './core/persistence';
+  defaultSaveCoordinator,
+  type SaveCoordinatorStatus,
+} from './core/saveCoordinator';
 import {
   advanceSimulationTime,
   continueNewCharacterInExistingWorld,
   performPrisonRoutine,
   postBail,
-  processOfflineCatchUp,
   restAtApartment,
   retainDefenseAttorney,
   trainSkill,
 } from './core/simulation';
+import {
+  cloneWorldState,
+  runPassiveSimulationTick,
+  runSafeOfflineCatchUp,
+  SimulationClockController,
+} from './core/simulationClock';
 import type { CommodityId, HousingTierId, NegotiationSession, WorldState } from './core/types';
 import { type CharacterCreationInput, createNewWorld } from './core/worldGen';
 
 type AppScreen = 'title' | 'character_creation' | 'playing';
 
-function cloneState(state: WorldState): WorldState {
-  return JSON.parse(JSON.stringify(state)) as WorldState;
-}
-
 export default function App() {
-  const [savedWorld, setSavedWorld] = useState<WorldState | null>(() => {
-    const loaded = loadWorldLocally();
-    return loaded.state;
-  });
-
-  const [screen, setScreen] = useState<AppScreen>(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      return 'playing';
-    }
-    return 'title';
-  });
-
-  const [world, setWorld] = useState<WorldState | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const loaded = loadWorldLocally();
-    if (loaded.state) {
-      const next = cloneState(loaded.state);
-      processOfflineCatchUp(next, Date.now());
-      return next;
-    }
-    if (params.get('autostart') === '1') {
-      const created = createNewWorld({
-        firstName: 'Vincent',
-        lastName: 'Bellucci',
-        nickname: 'Vinny',
-        gender: 'Male',
-        age: 28,
-        backgroundId: 'bookkeeper',
-        homeNeighborhoodId: 'west_loop',
-        strengthTrait: 'Sharp Memory for Figures',
-        weaknessTrait: 'Slow to Trust',
-        portraitId: 'broker',
-        seed: 19861014,
-      });
-      saveWorldLocally(created);
-      return created;
-    }
-    return null;
-  });
+  const [saveStatus, setSaveStatus] = useState<SaveCoordinatorStatus>(() =>
+    defaultSaveCoordinator.getStatus()
+  );
+  const [isLoadingSave, setIsLoadingSave] = useState(true);
+  const [savedWorld, setSavedWorld] = useState<WorldState | null>(null);
+  const [screen, setScreen] = useState<AppScreen>('title');
+  const [world, setWorld] = useState<WorldState | null>(null);
 
   const worldRef = useRef<WorldState | null>(world);
   worldRef.current = world;
+  const screenRef = useRef<AppScreen>(screen);
+  screenRef.current = screen;
+  const clockRef = useRef<SimulationClockController | null>(null);
+  const hasBootstrappedRef = useRef(false);
 
   const [activeTab, setActiveTab] = useState<MainTab>('city');
   const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(() =>
@@ -175,51 +145,188 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [showNewspaper, showInbox, showSettings, activeNegotiation, screen]);
 
-  // Authoritative simulation clock tick (default 1 real min = 24 in-game mins -> tick every 15s = +6 game mins)
+  // Subscribe to async SaveCoordinator status updates (cached metadata, zero storage reads on render)
   useEffect(() => {
-    if (screen !== 'playing' || !world) return;
-    const interval = window.setInterval(() => {
+    return defaultSaveCoordinator.subscribe((nextStatus) => {
+      setSaveStatus(nextStatus);
+      if (nextStatus.phase === 'error' && nextStatus.errorMessage) {
+        showToast(nextStatus.errorMessage, 'error');
+      } else if (nextStatus.phase === 'conflict' && nextStatus.errorMessage) {
+        showToast(nextStatus.errorMessage, 'error');
+      }
+    });
+  }, [showToast]);
+
+  // Single-run async startup loader (IndexedDB primary + safe legacy localStorage migration)
+  useEffect(() => {
+    if (hasBootstrappedRef.current) return;
+    hasBootstrappedRef.current = true;
+
+    let cancelled = false;
+    const bootstrap = async () => {
+      setIsLoadingSave(true);
+      const params = new URLSearchParams(window.location.search);
+      const autostart = params.get('autostart') === '1';
+
+      const loaded = await defaultSaveCoordinator.loadWorld();
+      if (cancelled) return;
+
+      if (loaded.ok && loaded.state) {
+        setSavedWorld(loaded.state);
+        if (loaded.recoveredFromBackup) {
+          showToast(
+            'Primary save was corrupted and automatically restored from your last known-good backup.',
+            'info'
+          );
+        } else if (loaded.migratedFromLegacy) {
+          showToast(
+            'Migrated your Chicago ledger safely into asynchronous IndexedDB storage.',
+            'success'
+          );
+        }
+
+        if (autostart) {
+          const next = cloneWorldState(loaded.state);
+          const catchUp = runSafeOfflineCatchUp(next, Date.now());
+          worldRef.current = next;
+          setWorld(next);
+          setSavedWorld(next);
+          setScreen('playing');
+          if (catchUp.applied) {
+            void defaultSaveCoordinator.saveNow(next);
+          }
+        }
+      } else if (autostart && !loaded.corruptedBoth && !loaded.unsupportedFutureVersion) {
+        const created = createNewWorld(
+          {
+            firstName: 'Vincent',
+            lastName: 'Bellucci',
+            nickname: 'Vinny',
+            gender: 'Male',
+            age: 28,
+            backgroundId: 'bookkeeper',
+            homeNeighborhoodId: 'west_loop',
+            strengthTrait: 'Sharp Memory for Figures',
+            weaknessTrait: 'Slow to Trust',
+            portraitId: 'broker',
+            seed: 19861014,
+          },
+          Date.now()
+        );
+        worldRef.current = created;
+        setWorld(created);
+        setSavedWorld(created);
+        setScreen('playing');
+        void defaultSaveCoordinator.commitNewWorld(created);
+      }
+
+      setIsLoadingSave(false);
+    };
+
+    void bootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, [showToast]);
+
+  // Authoritative simulation clock + visibility/pagehide lifecycle handlers
+  // Guarantees strictly one interval, idempotent resume catch-up, and best-effort flush on hide.
+  useEffect(() => {
+    if (screen !== 'playing' || !worldRef.current) return;
+
+    if (!clockRef.current) {
+      clockRef.current = new SimulationClockController(15_000);
+    }
+    const clock = clockRef.current;
+
+    clock.start((nowEpochMs) => {
       const current = worldRef.current;
-      if (!current || current.prison.isImprisoned) return;
-      const next = cloneState(current);
-      const gameMinsPerTick = Math.max(
-        2,
-        Math.round((1440 / Math.max(10, next.settings.realMinutesPerGameDay)) * 0.25)
-      );
-      advanceSimulationTime(next, gameMinsPerTick);
-      next.lastRealTickEpochMs = Date.now();
-      saveWorldLocally(next);
+      if (!current || screenRef.current !== 'playing') return;
+      const next = cloneWorldState(current);
+      const tickRes = runPassiveSimulationTick(next, nowEpochMs, 15_000);
+      if (!tickRes.advanced) return;
       worldRef.current = next;
       setWorld(next);
-      setSavedWorld(next);
-    }, 15_000);
-    return () => window.clearInterval(interval);
+      // Routine passive ticks use debounced/coalesced autosave unless a full day crossed
+      if (tickRes.daysCrossed > 0) {
+        void defaultSaveCoordinator.saveNow(next);
+      } else {
+        defaultSaveCoordinator.scheduleAutosave(next);
+      }
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        defaultSaveCoordinator.flushBestEffort();
+        return;
+      }
+      if (document.visibilityState === 'visible' && screenRef.current === 'playing') {
+        clock.runSynchronized(() => {
+          const current = worldRef.current;
+          if (!current) return;
+          const next = cloneWorldState(current);
+          const catchUp = runSafeOfflineCatchUp(next, Date.now());
+          if (catchUp.applied || catchUp.clockMovedBackward) {
+            worldRef.current = next;
+            setWorld(next);
+            if (catchUp.applied) {
+              void defaultSaveCoordinator.saveNow(next);
+            }
+          }
+        });
+      }
+    };
+
+    const handlePageHide = () => {
+      defaultSaveCoordinator.flushBestEffort();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      clock.stop();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
   }, [screen, Boolean(world)]);
 
-  // Synchronous atomic state mutation + immediate local save helper
-  // Running mutator synchronously ensures React 19 callers immediately read result messages & sessions.
-  const mutateWorld = useCallback((mutator: (draft: WorldState) => void) => {
-    const current = worldRef.current;
-    if (!current) return;
-    const draft = cloneState(current);
-    mutator(draft);
-    draft.lastRealTickEpochMs = Date.now();
-    saveWorldLocally(draft);
-    worldRef.current = draft;
-    setWorld(draft);
-    setSavedWorld(draft);
-  }, []);
+  // Synchronous atomic state mutation + async persistence bridge.
+  // Critical player actions trigger immediate serialized save; routine actions can debounce.
+  const mutateWorld = useCallback(
+    (mutator: (draft: WorldState) => void, options?: { immediateSave?: boolean }) => {
+      const current = worldRef.current;
+      if (!current) return;
+      const draft = cloneWorldState(current);
+      mutator(draft);
+      draft.lastRealTickEpochMs = Date.now();
+      worldRef.current = draft;
+      setWorld(draft);
+      if (options?.immediateSave === false) {
+        defaultSaveCoordinator.scheduleAutosave(draft);
+      } else {
+        void defaultSaveCoordinator.saveNow(draft);
+      }
+    },
+    []
+  );
 
   // Character creation handler (new world OR persistent-world succession)
   const handleCreateCharacter = (input: CharacterCreationInput) => {
     if (isSuccessionMode && worldRef.current) {
       let successorName = input.firstName;
       let currentDay = worldRef.current.day;
-      mutateWorld((draft) => {
-        continueNewCharacterInExistingWorld(draft, input);
-        successorName = draft.player.firstName;
-        currentDay = draft.day;
-      });
+      mutateWorld(
+        (draft) => {
+          continueNewCharacterInExistingWorld(draft, input);
+          successorName = draft.player.firstName;
+          currentDay = draft.day;
+        },
+        { immediateSave: true }
+      );
+      if (worldRef.current) {
+        setSavedWorld(worldRef.current);
+      }
       setIsSuccessionMode(false);
       setSelectedPropertyId(window.innerWidth >= 1024 ? 'prop_west_loop_depot' : null);
       setSelectedNpcId('npc_romano_broker');
@@ -234,7 +341,6 @@ export default function App() {
     }
 
     const fresh = createNewWorld(input, Date.now());
-    saveWorldLocally(fresh);
     worldRef.current = fresh;
     setWorld(fresh);
     setSavedWorld(fresh);
@@ -243,28 +349,122 @@ export default function App() {
     setActiveTab('city');
     setScreen('playing');
     audioEngine.playStampThud();
+    void defaultSaveCoordinator.commitNewWorld(fresh);
     showToast(
       `Welcome to Chicago, ${fresh.player.firstName}. Inspect West Loop Depot or check The Chicago Record.`,
       'success'
     );
   };
 
-  const handleContinue = () => {
-    const loaded = loadWorldLocally();
-    if (!loaded.state) {
+  const handleContinue = async () => {
+    let baseState = worldRef.current ?? savedWorld;
+    if (!baseState) {
+      const loaded = await defaultSaveCoordinator.loadWorld();
+      baseState = loaded.state;
+    }
+    if (!baseState) {
       setScreen('character_creation');
       return;
     }
-    const next = cloneState(loaded.state);
-    processOfflineCatchUp(next, Date.now());
-    saveWorldLocally(next);
+    const next = cloneWorldState(baseState);
+    const catchUp = runSafeOfflineCatchUp(next, Date.now());
     worldRef.current = next;
     setWorld(next);
     setSavedWorld(next);
     setSelectedPropertyId(window.innerWidth >= 1024 ? 'prop_west_loop_depot' : null);
     setScreen('playing');
     audioEngine.playPaperTurn();
+    if (catchUp.applied) {
+      void defaultSaveCoordinator.saveNow(next);
+    }
   };
+
+  // Shared Settings Save Management Handlers
+  const handleManualSave = useCallback(async () => {
+    const target = worldRef.current ?? savedWorld;
+    if (!target) {
+      return {
+        ok: false,
+        revision: saveStatus.revision,
+        savedAtEpochMs: saveStatus.lastSavedEpochMs,
+        error: 'No active Chicago world to save.',
+      };
+    }
+    const res = await defaultSaveCoordinator.saveNow(target);
+    if (res.ok) {
+      setSavedWorld(target);
+    }
+    return res;
+  }, [savedWorld, saveStatus.revision, saveStatus.lastSavedEpochMs]);
+
+  const handleForceSaveLocal = useCallback(async () => {
+    const target = worldRef.current ?? savedWorld;
+    if (!target) {
+      return {
+        ok: false,
+        revision: saveStatus.revision,
+        savedAtEpochMs: saveStatus.lastSavedEpochMs,
+        error: 'No active world to save.',
+      };
+    }
+    const res = await defaultSaveCoordinator.saveNow(target, { forceOverwriteConflict: true });
+    if (res.ok) {
+      setSavedWorld(target);
+    }
+    return res;
+  }, [savedWorld, saveStatus.revision, saveStatus.lastSavedEpochMs]);
+
+  const handleImportSave = useCallback(
+    async (json: string) => {
+      const res = await defaultSaveCoordinator.importJson(json);
+      if (res.ok && res.state) {
+        worldRef.current = res.state;
+        setWorld(res.state);
+        setSavedWorld(res.state);
+        setShowSettings(false);
+        setScreen('playing');
+        showToast('Save snapshot verified and restored.', 'success');
+        return { ok: true };
+      }
+      return { ok: false, error: res.error ?? 'Failed to import save snapshot.' };
+    },
+    [showToast]
+  );
+
+  const handleRestoreBackup = useCallback(async () => {
+    const res = await defaultSaveCoordinator.restoreBackup();
+    if (res.ok && res.state) {
+      worldRef.current = res.state;
+      setWorld(res.state);
+      setSavedWorld(res.state);
+      setShowSettings(false);
+      setScreen('playing');
+      showToast('Restored last known-good backup snapshot.', 'success');
+      return { ok: true };
+    }
+    return { ok: false, error: res.error ?? 'No valid backup snapshot found.' };
+  }, [showToast]);
+
+  const handleReloadLatest = useCallback(async () => {
+    const loaded = await defaultSaveCoordinator.loadWorld();
+    if (loaded.ok && loaded.state) {
+      worldRef.current = loaded.state;
+      setWorld(loaded.state);
+      setSavedWorld(loaded.state);
+      showToast(`Reloaded latest save (Day ${loaded.state.day}).`, 'success');
+    }
+  }, [showToast]);
+
+  const handleClearSave = useCallback(async () => {
+    clockRef.current?.stop();
+    await defaultSaveCoordinator.deleteAllSaves();
+    worldRef.current = null;
+    setSavedWorld(null);
+    setWorld(null);
+    setShowSettings(false);
+    setScreen('title');
+    showToast('Local save and backup cleared.', 'info');
+  }, [showToast]);
 
   // Property & Economy Handlers
   const handleExecuteOfferDirect = (propertyId: string, quantity: number) => {
@@ -804,38 +1004,33 @@ export default function App() {
     return (
       <>
         <TitleScreen
-          savedWorld={savedWorld}
+          savedWorld={world ?? savedWorld}
+          saveStatus={saveStatus}
+          isLoadingSave={isLoadingSave}
           muted={muted}
           onToggleMute={() => setMuted((m) => !m)}
           onNewLife={() => {
             audioEngine.playPaperTurn();
             setScreen('character_creation');
           }}
-          onContinue={handleContinue}
+          onContinue={() => {
+            void handleContinue();
+          }}
           onOpenSettings={() => setShowSettings(true)}
         />
         {showSettings && (
           <SettingsModal
-            world={savedWorld}
+            world={world ?? savedWorld}
+            saveStatus={saveStatus}
             muted={muted}
             onToggleMute={() => setMuted((m) => !m)}
-            onManualSave={() => savedWorld && saveWorldLocally(savedWorld)}
-            onImportSave={(json) => {
-              const res = importWorldJson(json);
-              if (res.ok && res.state) {
-                setSavedWorld(res.state);
-                setWorld(res.state);
-                setShowSettings(false);
-                setScreen('playing');
-              }
-            }}
+            onManualSave={handleManualSave}
+            onImportSave={handleImportSave}
+            onRestoreBackup={handleRestoreBackup}
+            onReloadLatest={handleReloadLatest}
+            onForceSaveLocal={handleForceSaveLocal}
             onResetToTitle={() => setShowSettings(false)}
-            onClearSave={() => {
-              clearLocalSave();
-              setSavedWorld(null);
-              setWorld(null);
-              setShowSettings(false);
-            }}
+            onClearSave={handleClearSave}
             onClose={() => setShowSettings(false)}
           />
         )}
@@ -1028,31 +1223,21 @@ export default function App() {
       {showSettings && (
         <SettingsModal
           world={world}
+          saveStatus={saveStatus}
           muted={muted}
           onToggleMute={() => setMuted((m) => !m)}
-          onManualSave={() => saveWorldLocally(world)}
-          onImportSave={(json) => {
-            const res = importWorldJson(json);
-            if (res.ok && res.state) {
-              setWorld(res.state);
-              setSavedWorld(res.state);
-              setShowSettings(false);
-              showToast('Save snapshot restored.', 'success');
-            } else {
-              showToast(res.error ?? 'Failed to import save.', 'error');
-            }
-          }}
+          onManualSave={handleManualSave}
+          onImportSave={handleImportSave}
+          onRestoreBackup={handleRestoreBackup}
+          onReloadLatest={handleReloadLatest}
+          onForceSaveLocal={handleForceSaveLocal}
           onResetToTitle={() => {
+            if (worldRef.current) setSavedWorld(worldRef.current);
+            defaultSaveCoordinator.flushBestEffort();
             setShowSettings(false);
             setScreen('title');
           }}
-          onClearSave={() => {
-            clearLocalSave();
-            setSavedWorld(null);
-            setWorld(null);
-            setShowSettings(false);
-            setScreen('title');
-          }}
+          onClearSave={handleClearSave}
           onClose={() => setShowSettings(false)}
         />
       )}
