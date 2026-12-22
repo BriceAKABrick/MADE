@@ -1,21 +1,19 @@
 import React, {useState,useRef,useLayoutEffect} from 'react';
-import {Box, Warehouse, Map, Minus, Plus, ChevronRight, LocateFixed, Pause, Play} from 'lucide-react';
+import {Minus, Plus, ChevronRight, LocateFixed, Pause, Play} from 'lucide-react';
 import {formatCents} from '../core/money';
 import type {WorldState} from '../core/types';
 import './westLoop.css';
 import {StreetTraffic} from './StreetTraffic';
 
-const sites = [
-  {id:'prop_west_loop_depot', x:398,y:326, Icon:Warehouse, outline:'263,327 427,275 539,318 368,368'},
-  {id:'prop_fulton_cold_storage',x:260,y:147,Icon:Box,outline:'151,114 242,84 378,118 280,143'}
-];
-function Traffic(){
+import {DistrictDirectory, districts, findDistrict, type District} from './DistrictDirectory';
+function Traffic({district}:{district:District}){
+  const stacks=district==='west_loop'?[[411,531],[573,210],[162,345]]:district==='little_italy'?[[379,186],[468,603],[625,169]]:[];
   return <>
     <defs>
       <linearGradient id="steel" x2="0" y2="1"><stop stopColor="#e2cbaa"/><stop offset=".34" stopColor="#625e64"/><stop offset="1" stopColor="#242033"/></linearGradient>
       <radialGradient id="light"><stop stopColor="#ffdc81" stopOpacity=".8"/><stop offset="1" stopColor="#ff9921" stopOpacity="0"/></radialGradient>
     </defs>
-    <g>
+    {district==='west_loop'&&<g>
       <animateTransform attributeName="transform" type="translate" from="870 24" to="-320 425" dur="17s" begin="-7s" repeatCount="indefinite"/>
       <g transform="skewY(-18.6)">
         {[0,65,130,195].map(x=><g key={x} transform={'translate('+x+' 0)'}>
@@ -28,9 +26,9 @@ function Traffic(){
         <path d="M-10 -20L-2 -15V-10L-10 -15Z" fill="#231b22"/>
         {[-10,-3].map(x=><g key={x}><circle cx={x} cy={x*.6-5} r="10" fill="url(#light)"/><circle cx={x} cy={x*.6-5} r="1.6" fill="#fffacd"/></g>)}
       </g>
-    </g>
-    <StreetTraffic/>
-    {[[411,531],[573,210],[162,345]].map(([x,y])=><g key={x} transform={'translate('+x+' '+y+')'}>
+    </g>}
+    <StreetTraffic district={district}/>
+    {stacks.map(([x,y])=><g key={x} transform={'translate('+x+' '+y+')'}>
       {Array.from({length:12},(_,i)=><circle key={i} fill="#b8afad" opacity="0">
         <animateTransform attributeName="transform" type="translate" values="0 0;8 -34;48 -92" dur="6s" begin={-i/2+'s'} repeatCount="indefinite"/>
         <animate attributeName="r" values="3;14;31" dur="6s" begin={-i/2+'s'} repeatCount="indefinite"/>
@@ -42,8 +40,8 @@ function Traffic(){
 
 type Point={x:number,y:number};
 const clamp=(v:number,limit:number)=>Math.min(limit,Math.max(-limit,v));
-export function WestLoop({world,initial,onAtlas,details,negotiate}:{
-  world:WorldState,initial:string|null,onAtlas:()=>void,details:(id:string,review:boolean)=>void,negotiate:(id:string,qty:number)=>void
+export function WestLoop({world,initial,onVisit,onAtlas,details,negotiate}:{
+  world:WorldState,initial:string|null,onVisit:(id:string)=>void,onAtlas:()=>void,details:(id:string,review:boolean)=>void,negotiate:(id:string,qty:number)=>void
 }){
   const frame=useRef<HTMLDivElement>(null);
   const [size,setSize]=useState({w:390,h:460});
@@ -54,7 +52,9 @@ export function WestLoop({world,initial,onAtlas,details,negotiate}:{
     if(paused)scene.current?.pauseAnimations();
     else scene.current?.unpauseAnimations();
   },[paused]);
-  const [site,setSite]=useState(()=>sites.find(s=>s.id===initial)??sites[0]);
+  const district=findDistrict(initial)??'west_loop';
+  const {sites,image}=districts[district];
+  const site=sites.find(s=>s.id===initial)??sites[0];
   const points=useRef(new globalThis.Map<number,Point>());
   const property=world.properties[site.id];
   const offer=property.activeOffer;
@@ -71,6 +71,14 @@ export function WestLoop({world,initial,onAtlas,details,negotiate}:{
   // Landscape crops the top of the square scene. Keep the railway in the opening frame.
   const bias=Math.max(0,base*.31625-size.h/2+48);
   const dx=clamp(cam.x,(side-size.w)/2),dy=clamp(cam.y+bias,(side-size.h)/2);
+  function visit(id:string){
+    points.current.clear();
+    onVisit(id);
+  }
+  useLayoutEffect(()=>{
+    const z=district==='the_loop'?1.28:1;
+    setCam({x:(400-site.x)*base*z/800,y:(400-site.y)*base*z/800-bias,z});
+  },[site,base,bias]);
   function adjust(scale:number,x=0,y=0,mx=0,my=0){
     setCam(c=>{
       const z=Math.max(1,Math.min(3,c.z*scale));
@@ -91,6 +99,9 @@ export function WestLoop({world,initial,onAtlas,details,negotiate}:{
     adjust(dist(next)/dist(old),(next.x-old.x)/2,(next.y-old.y)/2,
       (old.x+other.x-size.w)/2-rect.left,(old.y+other.y-size.h)/2-rect.top);
   }
+  const screenX=(x:number)=>(size.w-side)/2+dx+x*side/800;
+  const screenY=(y:number)=>(size.h-side)/2+dy+y*side/800;
+  const labelOffset=clamp(screenX(site.x)-size.w/2,Math.max(0,size.w/2-83)) + size.w/2-screenX(site.x);
   return <section className="wl">
     <div className="wl-view" ref={frame} onWheel={e=>adjust(e.deltaY>0?.87:1.15)}
       onPointerDown={e=>{
@@ -98,21 +109,22 @@ export function WestLoop({world,initial,onAtlas,details,negotiate}:{
         e.currentTarget.setPointerCapture(e.pointerId);
         points.current.set(e.pointerId,{x:e.clientX,y:e.clientY});
       }} onPointerMove={move} onLostPointerCapture={e=>points.current.delete(e.pointerId)}>
-      <div className="wl-art" style={{width:side,height:side,left:(size.w-side)/2+dx,top:(size.h-side)/2+dy}}>
-        <svg ref={scene} viewBox="0 0 800 800" width="100%" height="100%" aria-hidden="true">
+      <div className="wl-art" style={{backgroundImage:"url("+image+")",width:side,height:side,left:(size.w-side)/2+dx,top:(size.h-side)/2+dy}}>
+        <div className="wl-light" style={{background:world.hour<6||world.hour>=21?'#07144b46':world.hour<9?'#ffab4321':world.hour<17?'#ffe6ad15':'#df430711'}}/>
+        <svg ref={scene} style={{position:'relative'}} viewBox="0 0 800 800" width="100%" height="100%" aria-hidden="true">
           <polygon points={site.outline} stroke="#ffda71" strokeWidth="2" fill="#ffc84a12" style={{filter:'drop-shadow(0 0 3px orange)'}}/>
-          <Traffic/>
+          <Traffic district={district}/>
         </svg>
-        {sites.map(s=><button key={s.id} className="wl-pin" style={{left:s.x/8+'%',top:s.y/8+'%'}}
+        {sites.filter(s=>screenX(s.x)>=22&&screenX(s.x)<=size.w-22&&screenY(s.y)>=22&&screenY(s.y)<=size.h-22).map(s=><button key={s.id} className="wl-pin" style={{left:s.x/8+'%',top:s.y/8+'%'}}
           aria-label={world.properties[s.id].name} onClick={()=>{
             if(s===site)return details(s.id,false);
-            setSite(s);setCam({x:(400-s.x)*side/800,y:(400-s.y)*side/800-bias,z:cam.z});
+            visit(s.id);
           }}>
           <span><s.Icon size={20}/></span>
-          {site===s&&<strong>{property.name}</strong>}
+          {site===s&&<strong style={{transform:"translateX("+labelOffset+"px)"}}>{property.name}</strong>}
         </button>)}
       </div>
-      <button className="wl-atlas" onClick={onAtlas}><Map size={18}/> West Loop <ChevronRight size={16}/></button>
+      <DistrictDirectory world={world} selected={district} visit={visit} atlas={onAtlas}/>
       <div className="wl-tools">
         <button aria-label="Zoom in" onClick={()=>adjust(1.32)}><Plus/></button>
         <button aria-label="Zoom out" onClick={()=>cam.z<=1?onAtlas():adjust(1/1.32)}><Minus/></button>
@@ -127,7 +139,10 @@ export function WestLoop({world,initial,onAtlas,details,negotiate}:{
       {item&&offer?<><div className="wl-price"><b>{item.name}</b><span>{offer.quantityAvailable} available</span><b>{formatCents(offer.unitPriceCents)} ea.</b></div>
         <div className="wl-actions"><button onClick={()=>negotiate(site.id,1)}>Negotiate</button>
           <button onClick={()=>details(site.id,true)}>Review {offer.side==='sell_to_player'?'purchase':'sale'}</button></div></>:
-        <div className="wl-actions"><button onClick={onAtlas}>City atlas</button><button onClick={()=>details(site.id,false)}>View property</button></div>}
+        <>
+        <div className="wl-price"><b>{property.jobOpening?.title??property.ownerName}</b>
+        <span>{property.jobOpening?formatCents(property.jobOpening.shiftWageCents)+' / shift':property.category}</span></div>
+        <div className="wl-actions"><button onClick={onAtlas}>City atlas</button><button onClick={()=>details(site.id,false)}>{property.jobOpening?'View opening':'View property'}</button></div></>}
     </div>
   </section>
 }

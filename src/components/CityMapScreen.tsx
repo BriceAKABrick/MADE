@@ -1,3 +1,4 @@
+import {findDistrict} from "./DistrictDirectory";
 /**
  * Main Screen — CITY (Interactive 1986 Chicago Vintage Street Atlas)
  * Accurate screen-to-SVG coordinate conversion, smooth 1-finger pan, true 2-finger pinch-to-zoom,
@@ -220,7 +221,7 @@ export function CityMapScreen({
   onAdvanceTimeHours,
   onOpenNpcDossier,
 }: CityMapScreenProps) {
-  const [street,setStreet]=useState(()=>!selectedPropertyId || world.properties[selectedPropertyId]?.neighborhoodId==='west_loop');
+  const [street,setStreet]=useState(()=>!selectedPropertyId || !!findDistrict(selectedPropertyId));
   const [sheet,setSheet]=useState<'closed'|'review'|'property'>('closed');
   // Interactive pan/zoom viewport state in 1000x1000 SVG coordinate space
   const [camera, setCamera] = useState<MapCamera>(() => getDefaultMapCamera());
@@ -593,7 +594,7 @@ export function CityMapScreen({
       .reduce((sum, lot) => sum + lot.quantity, 0);
   }, [world.inventory, selectedProperty]);
 
-  const enterDistrict=()=>{
+  const enterDistrict=(id:string|null=null)=>{
     activePointersRef.current.clear();
     dragSessionRef.current=null;
     pinchSessionRef.current=null;
@@ -601,7 +602,7 @@ export function CityMapScreen({
     setShowResultsList(false);
     setClusterCandidates(null);
     setSheet('closed');
-    onSelectProperty(null);
+    onSelectProperty(id);
     setStreet(true);
   };
   useEffect(()=>{
@@ -609,6 +610,8 @@ export function CityMapScreen({
     const x=(500-camera.pan.x)/camera.zoom;
     const y=(500-camera.pan.y)/camera.zoom;
     if(x>346 && x<515 && y>372 && y<504)enterDistrict();
+    if(x>160 && x<320 && y>448 && y<567)enterDistrict('prop_taylor_tavern');
+    if(x>595 && x<767 && y>490 && y<602)enterDistrict('prop_lasalle_accounting');
   },[camera,street,selectedPropertyId]);
   useEffect(()=>{
     if(street && sheet==='review')document.getElementById('street-review')?.scrollIntoView({block:'start'});
@@ -618,9 +621,9 @@ export function CityMapScreen({
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden bg-[#1D1510]">
-      {street ? <WestLoop world={world} initial={selectedPropertyId}
+      {street ? <WestLoop world={world} initial={selectedPropertyId} onVisit={onSelectProperty}
         onAtlas={()=>{
-          commitCamera(centerMapOnPoint(446,425,1.5));
+          commitCamera(centerMapOnPoint(selectedProperty?.x??446,selectedProperty?.y??425,1.5));
           setStreet(false);
           setSheet('closed');
           onSelectProperty(null);
@@ -1390,7 +1393,7 @@ export function CityMapScreen({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {setSheet('closed');onSelectProperty(null)}}
+                  onClick={() => {setSheet('closed');if(!street)onSelectProperty(null)}}
                   aria-label="Close property dossier"
                   className="min-w-[44px] min-h-[44px] shrink-0 flex items-center justify-center text-[#261B16] hover:bg-[#261B16]/10 border border-[#261B16]/35 bg-[#F2E3C5]/70"
                 >

@@ -1,9 +1,10 @@
 import React from 'react';
+import type {District} from './DistrictDirectory';
 
 // Project the long axis along the road. The transverse axis is the diagonal
 // across the hood. The visible end changes from grille to tail as travel reverses.
-function Sedan({paint, inbound, taxi}: {paint:string; inbound:boolean; taxi:boolean}) {
-  return <g transform="skewY(-21)" fill={paint} strokeLinejoin="round">
+function Sedan({paint, inbound, taxi, angle}: {paint:string; inbound:boolean; taxi:boolean;angle:number}) {
+  return <g transform={'skewY('+angle+')'} fill={paint} strokeLinejoin="round">
     <ellipse cy="1" rx="24" ry="7" fill="#130f1c" opacity=".68"/>
     <g transform={inbound?'scale(-1 1)':''}>
       <ellipse cx="37" rx="25" ry="7" fill="url(#light)" opacity=".62"/>
@@ -62,7 +63,24 @@ function Walker({coat}:{coat:string}){
   </g>
 }
 
-export function StreetTraffic(){
+export function StreetTraffic({district}:{district:District}){
+  const italy=district==='little_italy',loop=district==='the_loop';
+  const walkers=italy?[
+    [60,594,161,571,'#22212b'],[182,565,287,543,'#663632'],
+    [355,521,453,496,'#322831'],[480,492,566,472,'#925332'],[634,458,763,432,'#272633']
+  ] as const:loop?[
+    [137,538,249,520,'#151623'],[356,501,400,491,'#58333c'],[526,474,621,455,'#373942'],
+    [691,442,780,425,'#22222a'],[113,523,216,504,'#6a4431']
+  ] as const:[
+      [304,436,375,470,'#1c1b24'],
+      [412,468,575,412,'#7d3625'],
+      [605,404,658,381,'#252636'],
+      [160,548,276,501,'#53433b'],
+      [331,654,369,673,'#342e2f'],
+      [469,720,514,742,'#413d52'],
+      [320,294,361,281,'#292430'],
+      [675,366,715,349,'#543a28']
+  ] as const;
   return <>
     <defs>
       <linearGradient id="wl-sky" x2=".2" y2="1">
@@ -77,40 +95,36 @@ export function StreetTraffic(){
     </defs>
     {/* The south side roofline occludes the near lane toward either edge. */}
     <clipPath id="wl-street">
-      <path d="M0 0H800V364L772 376 752 405 695 418V452L667 447 596 473 596 461 584 465 584 477 574 481 574 468 563 470 563 487 535 496 535 505 499 519 477 525 451 535 451 562 374 531 320 552 320 560 310 556 301 563 280 586 239 606 239 593 245 590 243 579 230 579 228 590 235 593 235 608 225 613 238 632 269 671 188 633 126 604 85 621 85 639 43 653 43 700 0 716Z"/>
+      {italy?<path d="M0 0H800V541L685 563 678 548 679 573 585 594 522 613 487 618 486 601 453 611 453 627 337 655 302 659 246 692 158 751 0 712Z"/>:
+        loop?<rect width="800" height="800"/>:
+      <path d="M0 0H800V364L772 376 752 405 695 418V452L667 447 596 473 596 461 584 465 584 477 574 481 574 468 563 470 563 487 535 496 535 505 499 519 477 525 451 535 451 562 374 531 320 552 320 560 310 556 301 563 280 586 239 606 239 593 245 590 243 579 230 579 228 590 235 593 235 608 225 613 238 632 269 671 188 633 126 604 85 621 85 639 43 653 43 700 0 716Z"/>}
     </clipPath>
     {/* Matching durations and separated phases keep cars in each lane apart. */}
     <g clipPath="url(#wl-street)">
       {['#c9b693','#792f29','#273b56','#e49a15','#372734','#738392'].map((paint,i)=>{
         const inbound=i<3;
-        return <g key={paint} transform={inbound?'translate(0 -12)':'translate(0 12)'}>
+        return <g key={paint} transform={'translate(0 '+((inbound?-1:1)*(italy?24:loop?21:12))+')'}>
           <g>
-            <animateMotion path={inbound?
+            <animateMotion path={italy?(inbound?'M880 456L-80 710':'M-80 710L880 456'):
+                loop?(inbound?'M880 480L-80 694':'M-80 694L880 480'):inbound?
               'M880 323L590 445 465 487 377 514 210 580 -80 713':
               'M-80 713L210 580 377 514 465 487 590 445 880 323'}
               dur="17s" begin={[-7.5,-1.7,-13,-7,-2.5,-13.2][i]+'s'} repeatCount="indefinite"/>
-            <Sedan paint={paint} inbound={inbound} taxi={i===3}/>
+            <g transform={italy?'scale(1.75)':loop?'scale(1.44)':'scale(1)'}>
+              <Sedan paint={paint} inbound={inbound} taxi={i===3} angle={italy?-15:loop?-12.5:-21}/>
+            </g>
           </g>
         </g>
       })}
     </g>
     {/* Separate pavement sections between streetlights and loading doors. */}
-    {([
-      [304,436,375,470,'#1c1b24'],
-      [412,468,575,412,'#7d3625'],
-      [605,404,658,381,'#252636'],
-      [160,548,276,501,'#53433b'],
-      [331,654,369,673,'#342e2f'],
-      [469,720,514,742,'#413d52'],
-      [320,294,361,281,'#292430'],
-      [675,366,715,349,'#543a28']
-    ] as const).map(([x,y,u,v,coat],i)=>{
+    {walkers.map(([x,y,u,v,coat],i)=>{
       const seconds=Math.hypot(u-x,v-y)/6;
       return <g key={x}>
         <animateTransform attributeName="transform" type="translate"
           values={x+' '+y+';'+u+' '+v+';'+x+' '+y} dur={seconds+'s'}
           begin={-seconds*((i*0.37+.18)%1)+'s'} repeatCount="indefinite"/>
-        <Walker coat={coat}/>
+        <g transform={italy?'scale(1.85)':loop?'scale(1.55)':'scale(1)'}><Walker coat={coat}/></g>
       </g>
     })}
   </>
