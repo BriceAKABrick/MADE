@@ -226,7 +226,7 @@ export function LifeScreen({
                     <button
                       type="button"
                       onClick={() => onTrainSkill(key)}
-                      className="min-h-[34px] px-2.5 bg-[#E7D2AB] hover:bg-[#DFC495] border border-[#261B16]/35 font-typewriter text-[10px] uppercase tracking-wider text-[#261B16]"
+                      className="min-h-[44px] px-3 bg-[#E7D2AB] hover:bg-[#DFC495] border border-[#261B16]/40 font-typewriter text-[11px] uppercase tracking-wider text-[#261B16]"
                     >
                       Practice (2h · +12 Fatigue)
                     </button>
@@ -295,14 +295,14 @@ export function LifeScreen({
                             type="button"
                             disabled={isCurrent}
                             onClick={() => onChangeHousingTier(tierId)}
-                            className={`min-h-[38px] px-2 py-1.5 font-typewriter text-[10px] uppercase border text-left ${
+                            className={`min-h-[46px] px-2.5 py-2 font-typewriter text-[10px] uppercase border text-left ${
                               isCurrent
                                 ? 'bg-[#414B2A] text-[#F2E3C5] border-[#414B2A]'
                                 : 'bg-[#E7D2AB] hover:bg-[#DFC495] text-[#261B16] border-[#261B16]/35'
                             }`}
                           >
-                            <span className="block font-semibold truncate">{tier.name}</span>
-                            <span className="block opacity-85">{formatCents(rentPreview)}/day</span>
+                            <span className="block font-semibold leading-tight">{tier.name}</span>
+                            <span className="block opacity-85 mt-0.5">{formatCents(rentPreview)}/day</span>
                           </button>
                         );
                       }
@@ -322,7 +322,7 @@ export function LifeScreen({
                   <button
                     type="button"
                     onClick={() => setShowCatalog((v) => !v)}
-                    className="min-h-[34px] px-2.5 bg-[#24140F] hover:bg-[#3A2118] text-[#D2B47A] font-typewriter text-[10px] uppercase tracking-wider"
+                    className="min-h-[44px] px-3 bg-[#24140F] hover:bg-[#3A2118] text-[#D2B47A] font-typewriter text-[11px] uppercase tracking-wider shrink-0"
                   >
                     {showCatalog ? 'Hide Dealers' : 'Chicago Dealers'}
                   </button>
@@ -354,7 +354,7 @@ export function LifeScreen({
                             <button
                               type="button"
                               onClick={() => onSellPossession(item.id)}
-                              className="min-h-[32px] px-2.5 bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] text-[10px] uppercase"
+                              className="min-h-[44px] px-3 bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] text-[11px] uppercase"
                             >
                               Sell ({formatCents(resaleCents)})
                             </button>
@@ -394,7 +394,7 @@ export function LifeScreen({
                           type="button"
                           disabled={owned || !canAfford}
                           onClick={() => onBuyPossession(cat.id)}
-                          className="min-h-[36px] px-3 bg-[#414B2A] hover:bg-[#333C20] disabled:opacity-45 text-[#F2E3C5] text-[10px] uppercase tracking-wider shrink-0"
+                          className="min-h-[44px] px-3 bg-[#414B2A] hover:bg-[#333C20] disabled:opacity-45 text-[#F2E3C5] text-[11px] uppercase tracking-wider shrink-0"
                         >
                           {owned ? 'Owned' : `Buy ${formatCents(cat.purchaseValueCents)}`}
                         </button>
@@ -436,7 +436,7 @@ export function LifeScreen({
                         <button
                           type="button"
                           onClick={() => onCompleteContract(ctr.id)}
-                          className="w-full min-h-[38px] bg-[#414B2A] hover:bg-[#333C20] text-[#F2E3C5] text-[11px] uppercase tracking-wider"
+                          className="w-full min-h-[44px] bg-[#414B2A] hover:bg-[#333C20] text-[#F2E3C5] text-[11px] uppercase tracking-wider"
                         >
                           Deliver & Collect ({formatCents(ctr.rewardCents)})
                         </button>
@@ -483,7 +483,7 @@ export function LifeScreen({
                               <button
                                 type="button"
                                 onClick={() => onPostBail(pc.id)}
-                                className="min-h-[38px] px-3 bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] text-[11px] uppercase tracking-wider"
+                                className="min-h-[44px] px-3.5 bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] text-[11px] uppercase tracking-wider"
                               >
                                 Post Bail Bond ({formatCents(pc.bailCents)})
                               </button>
@@ -537,7 +537,7 @@ export function LifeScreen({
                 <button
                   type="button"
                   onClick={() => setConfirmRetire(true)}
-                  className="min-h-[40px] px-3.5 bg-[#E7D2AB] hover:bg-[#DFC495] border border-[#261B16]/45 text-[#261B16] font-typewriter text-[11px] uppercase tracking-wider"
+                  className="min-h-[44px] px-3.5 bg-[#E7D2AB] hover:bg-[#DFC495] border border-[#261B16]/45 text-[#261B16] font-typewriter text-[11px] uppercase tracking-wider"
                 >
                   Retire & Begin Successor in This World
                 </button>
@@ -549,14 +549,14 @@ export function LifeScreen({
                       setConfirmRetire(false);
                       onStartSuccession();
                     }}
-                    className="min-h-[40px] px-3.5 bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] font-typewriter text-[11px] uppercase tracking-wider"
+                    className="min-h-[44px] px-3.5 bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] font-typewriter text-[11px] uppercase tracking-wider"
                   >
                     Confirm Retirement
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmRetire(false)}
-                    className="min-h-[40px] px-3 bg-[#E7D2AB] border border-[#261B16]/40 font-typewriter text-[11px] uppercase"
+                    className="min-h-[44px] px-3.5 bg-[#E7D2AB] border border-[#261B16]/40 font-typewriter text-[11px] uppercase"
                   >
                     Cancel
                   </button>

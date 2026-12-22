@@ -187,7 +187,7 @@ export function LedgerScreen({
               key={key}
               type="button"
               onClick={() => setSection(key)}
-              className={`min-h-[42px] px-2.5 sm:px-3.5 py-2 font-typewriter text-[11px] sm:text-xs uppercase tracking-wider border-b-2 transition-colors text-center ${
+              className={`min-h-[44px] px-2.5 sm:px-3.5 py-2 font-typewriter text-[11px] sm:text-xs uppercase tracking-wider border-b-2 transition-colors duration-150 text-center ${
                 section === key
                   ? 'border-[#651D20] text-[#651D20] font-semibold bg-[#F2E3C5]/75'
                   : 'border-transparent text-[#261B16]/75 hover:text-[#261B16]'
@@ -308,24 +308,25 @@ export function LedgerScreen({
                       <input
                         id="bank-amt"
                         type="number"
+                        inputMode="decimal"
                         min={1}
                         step={10}
                         value={bankAmountStr}
                         onChange={(e) => setBankAmountStr(e.target.value)}
-                        className="w-full min-h-[42px] pl-6 pr-2.5 bg-[#E7D2AB] border border-[#261B16]/40 font-typewriter text-sm text-[#261B16] tabular-nums"
+                        className="w-full min-h-[44px] pl-6 pr-2.5 bg-[#E7D2AB] border border-[#261B16]/40 font-typewriter text-sm text-[#261B16] tabular-nums"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => onBankTransfer('deposit', parseDollarsToCents(bankAmountStr))}
-                      className="min-h-[42px] px-4 bg-[#34505B] hover:bg-[#283E47] text-[#F2E3C5] font-typewriter text-xs uppercase tracking-wider"
+                      className="min-h-[44px] px-4 bg-[#34505B] hover:bg-[#283E47] text-[#F2E3C5] font-typewriter text-xs uppercase tracking-wider"
                     >
                       Deposit
                     </button>
                     <button
                       type="button"
                       onClick={() => onBankTransfer('withdraw', parseDollarsToCents(bankAmountStr))}
-                      className="min-h-[42px] px-4 bg-[#24140F] hover:bg-[#3A2118] text-[#F2E3C5] font-typewriter text-xs uppercase tracking-wider"
+                      className="min-h-[44px] px-4 bg-[#24140F] hover:bg-[#3A2118] text-[#F2E3C5] font-typewriter text-xs uppercase tracking-wider"
                     >
                       Withdraw
                     </button>
@@ -411,7 +412,7 @@ export function LedgerScreen({
                               onClick={() =>
                                 onRepayDebt(debt.id, Math.min(debt.remainingCents, 5000))
                               }
-                              className="min-h-[36px] px-2.5 bg-[#24140F] hover:bg-[#3A2118] text-[#F2E3C5] font-typewriter text-[11px] uppercase"
+                              className="min-h-[44px] px-3 bg-[#24140F] hover:bg-[#3A2118] text-[#F2E3C5] font-typewriter text-[11px] uppercase"
                             >
                               Pay {formatCents(Math.min(debt.remainingCents, 5000))}
                             </button>
@@ -424,7 +425,7 @@ export function LedgerScreen({
                                     Math.min(debt.remainingCents, Math.max(10000, Math.round(debt.remainingCents * 0.25)))
                                   )
                                 }
-                                className="min-h-[36px] px-2.5 bg-[#34505B] hover:bg-[#283E47] text-[#F2E3C5] font-typewriter text-[11px] uppercase"
+                                className="min-h-[44px] px-3 bg-[#34505B] hover:bg-[#283E47] text-[#F2E3C5] font-typewriter text-[11px] uppercase"
                               >
                                 Pay {formatCents(Math.min(debt.remainingCents, Math.max(10000, Math.round(debt.remainingCents * 0.25))))}
                               </button>
@@ -432,7 +433,7 @@ export function LedgerScreen({
                             <button
                               type="button"
                               onClick={() => onRepayDebt(debt.id, debt.remainingCents)}
-                              className="min-h-[36px] px-2.5 bg-[#414B2A] hover:bg-[#333C20] text-[#F2E3C5] font-typewriter text-[11px] uppercase"
+                              className="min-h-[44px] px-3 bg-[#414B2A] hover:bg-[#333C20] text-[#F2E3C5] font-typewriter text-[11px] uppercase"
                             >
                               Settle Full
                             </button>
@@ -457,13 +458,13 @@ export function LedgerScreen({
                 onChange={(e) => setTxSearch(e.target.value)}
                 placeholder="Filter by party or description..."
                 aria-label="Filter journal entries"
-                className="flex-1 min-w-[180px] min-h-[40px] px-3 bg-[#F2E3C5] border border-[#261B16]/40 font-typewriter text-xs text-[#261B16]"
+                className="flex-1 min-w-[160px] min-h-[44px] px-3 bg-[#F2E3C5] border border-[#261B16]/40 font-typewriter text-xs text-[#261B16]"
               />
               <select
                 value={txFilter}
                 onChange={(e) => setTxFilter(e.target.value as 'all' | TransactionCategory)}
                 aria-label="Filter transaction category"
-                className="min-h-[40px] px-3 bg-[#F2E3C5] border border-[#261B16]/40 font-typewriter text-xs text-[#261B16]"
+                className="min-h-[44px] px-3 bg-[#F2E3C5] border border-[#261B16]/40 font-typewriter text-xs text-[#261B16]"
               >
                 <option value="all">All Categories</option>
                 <option value="employment">Employment</option>
@@ -567,26 +568,30 @@ export function LedgerScreen({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      aria-label="Decrease market quantity"
                       onClick={() =>
                         setPreviewComm({
                           ...previewComm,
                           quantity: Math.max(1, previewComm.quantity - 1),
                         })
                       }
-                      className="w-8 h-8 border border-[#B99254]/60 bg-[#361E16]"
+                      className="min-w-[44px] min-h-[44px] border border-[#B99254]/60 bg-[#361E16] hover:bg-[#4A291F] text-base font-semibold"
                     >
                       −
                     </button>
-                    <span className="w-8 text-center tabular-nums">{previewComm.quantity}</span>
+                    <span className="min-w-[36px] text-center tabular-nums text-sm font-semibold">
+                      {previewComm.quantity}
+                    </span>
                     <button
                       type="button"
+                      aria-label="Increase market quantity"
                       onClick={() =>
                         setPreviewComm({
                           ...previewComm,
                           quantity: Math.min(20, previewComm.quantity + 1),
                         })
                       }
-                      className="w-8 h-8 border border-[#B99254]/60 bg-[#361E16]"
+                      className="min-w-[44px] min-h-[44px] border border-[#B99254]/60 bg-[#361E16] hover:bg-[#4A291F] text-base font-semibold"
                     >
                       +
                     </button>
@@ -656,7 +661,7 @@ export function LedgerScreen({
                       }
                       setPreviewComm(null);
                     }}
-                    className="min-h-[40px] px-4 bg-[#414B2A] hover:bg-[#333C20] disabled:opacity-40 text-[#F2E3C5] uppercase"
+                    className="min-h-[44px] px-4 bg-[#414B2A] hover:bg-[#333C20] disabled:opacity-40 text-[#F2E3C5] uppercase"
                   >
                     Confirm {previewComm.side === 'buy' ? 'Purchase' : 'Sale'} (
                     {formatCents(activeTradePreview.totalAmountCents)})
@@ -664,7 +669,7 @@ export function LedgerScreen({
                   <button
                     type="button"
                     onClick={() => setPreviewComm(null)}
-                    className="min-h-[40px] px-4 bg-[#361E16] border border-[#B99254]/50 text-[#E7D2AB] uppercase"
+                    className="min-h-[44px] px-4 bg-[#361E16] hover:bg-[#4A291F] border border-[#B99254]/50 text-[#E7D2AB] uppercase"
                   >
                     Cancel
                   </button>
@@ -737,7 +742,7 @@ export function LedgerScreen({
                         onClick={() =>
                           setPreviewComm({ commodityId: comm.id, side: 'buy', quantity: 1 })
                         }
-                        className="min-h-[40px] px-2 bg-[#24140F] hover:bg-[#3A2118] disabled:opacity-40 text-[#F2E3C5] font-typewriter text-[11px] uppercase"
+                        className="min-h-[44px] px-2 bg-[#24140F] hover:bg-[#3A2118] disabled:opacity-40 text-[#F2E3C5] font-typewriter text-[11px] uppercase"
                       >
                         Buy ({formatCents(askCents)})
                       </button>
@@ -747,7 +752,7 @@ export function LedgerScreen({
                         onClick={() =>
                           setPreviewComm({ commodityId: comm.id, side: 'sell', quantity: 1 })
                         }
-                        className="min-h-[40px] px-2 bg-[#414B2A] hover:bg-[#333C20] disabled:opacity-40 text-[#F2E3C5] font-typewriter text-[11px] uppercase"
+                        className="min-h-[44px] px-2 bg-[#414B2A] hover:bg-[#333C20] disabled:opacity-40 text-[#F2E3C5] font-typewriter text-[11px] uppercase"
                       >
                         Sell ({formatCents(bidCents)})
                       </button>
@@ -772,13 +777,13 @@ export function LedgerScreen({
                 </span>
               </div>
               {world.accounts.player_business_funds > 0 && (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() =>
                       onWithdrawBusinessFunds(world.accounts.player_business_funds, 'player_cash')
                     }
-                    className="min-h-[40px] px-3.5 bg-[#24140F] hover:bg-[#3A2118] text-[#F2E3C5] font-typewriter text-xs uppercase"
+                    className="min-h-[44px] px-3.5 bg-[#24140F] hover:bg-[#3A2118] text-[#F2E3C5] font-typewriter text-xs uppercase"
                   >
                     Draw to Cash
                   </button>
@@ -787,7 +792,7 @@ export function LedgerScreen({
                     onClick={() =>
                       onWithdrawBusinessFunds(world.accounts.player_business_funds, 'player_bank')
                     }
-                    className="min-h-[40px] px-3.5 bg-[#34505B] hover:bg-[#283E47] text-[#F2E3C5] font-typewriter text-xs uppercase"
+                    className="min-h-[44px] px-3.5 bg-[#34505B] hover:bg-[#283E47] text-[#F2E3C5] font-typewriter text-xs uppercase"
                   >
                     Transfer to Bank
                   </button>
@@ -886,14 +891,14 @@ export function LedgerScreen({
                             <button
                               type="button"
                               onClick={() => onRestockBusiness(biz.id, 4, false)}
-                              className="min-h-[38px] px-2.5 bg-[#E7D2AB] hover:bg-[#DFC495] border border-[#261B16]/40 text-[#261B16] font-typewriter text-[11px] uppercase"
+                              className="min-h-[44px] px-2.5 bg-[#E7D2AB] hover:bg-[#DFC495] border border-[#261B16]/40 text-[#261B16] font-typewriter text-[11px] uppercase"
                             >
                               Supply 4 Cargo
                             </button>
                             <button
                               type="button"
                               onClick={() => onRestockBusiness(biz.id, 4, true)}
-                              className="min-h-[38px] px-2.5 bg-[#414B2A] hover:bg-[#333C20] text-[#F2E3C5] font-typewriter text-[11px] uppercase"
+                              className="min-h-[44px] px-2.5 bg-[#414B2A] hover:bg-[#333C20] text-[#F2E3C5] font-typewriter text-[11px] uppercase"
                             >
                               Order 4 ({formatCents(askCents * 4)})
                             </button>
@@ -902,14 +907,14 @@ export function LedgerScreen({
                             <button
                               type="button"
                               onClick={() => onContributeBusinessCapital(biz.id, 25000, 'player_cash')}
-                              className="min-h-[36px] px-2.5 bg-[#24140F] hover:bg-[#3A2118] text-[#D2B47A] font-typewriter text-[10px] uppercase"
+                              className="min-h-[44px] px-2.5 bg-[#24140F] hover:bg-[#3A2118] text-[#D2B47A] font-typewriter text-[10px] uppercase"
                             >
                               Contribute $250 Cash
                             </button>
                             <button
                               type="button"
                               onClick={() => onContributeBusinessCapital(biz.id, 50000, 'player_bank')}
-                              className="min-h-[36px] px-2.5 bg-[#34505B] hover:bg-[#283E47] text-[#F2E3C5] font-typewriter text-[10px] uppercase"
+                              className="min-h-[44px] px-2.5 bg-[#34505B] hover:bg-[#283E47] text-[#F2E3C5] font-typewriter text-[10px] uppercase"
                             >
                               Contribute $500 Bank
                             </button>

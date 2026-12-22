@@ -1,20 +1,20 @@
 # MADE — Alpha 0.1 Implementation Status
 
 **Setting:** Chicago, Illinois — 1986  
-**Current Build:** Alpha 0.1.3a — Economic Reliability Patch (Save Schema `v3`, non-destructively migrated from `v1`, `v2`, and prior `v3` saves)  
-**Platform Build:** Responsive Web Application (Portrait Mobile-First + Desktop Executive Desk)
+**Current Build:** Alpha 0.1.4 — Mobile Experience Update (Save Schema `v3`, non-destructively migrated from `v1`, `v2`, and prior `v3` saves)  
+**Platform Build:** Responsive Web Application (Verified Portrait Mobile `360x800`–`430x932` + Desktop Executive Desk `1280x800`)
 
 ---
 
 ## Completed & Verified Stages
 
-### Stage 1 — Foundation & Visual Identity (Complete)
+### Stage 1 — Foundation, Visual Identity & Mobile Experience (`Alpha 0.1.4` Complete)
 - Vintage 1986 Chicago design system (dark leather `#24140F`, espresso `#160D0A`, burgundy `#651D20`, aged paper `#E7D2AB`, brass gold `#B99254`, lake blue `#34505B`, editorial serif + typewriter typography).
-- Title Screen (`NEW LIFE`, `CONTINUE`, `SETTINGS`), Character Creation dossier with 6 balanced backgrounds and 12 neighborhoods, persistent Top Header, 4-tab Brass Bottom Navigation (`CITY`, `LEDGER`, `PEOPLE`, `LIFE`), atomic `localStorage` persistence with backup recovery, and procedural Web Audio SFX.
+- Title Screen (`NEW LIFE`, `CONTINUE`, `SETTINGS`, touch-aware mobile copy), Character Creation dossier with 6 balanced backgrounds and 12 neighborhoods, persistent Top Header with wrapping brass status strip, 4-tab Brass Bottom Navigation (`CITY`, `LEDGER`, `PEOPLE`, `LIFE`, `>=56px` height), multi-line wrapping feedback banner, dynamic `100dvh` + `env(safe-area-inset-*)` layout, `>=44px` primary touch targets across all screens, atomic `localStorage` persistence with backup recovery, and procedural Web Audio SFX.
 - Explicit **Local Profile Only** labeling with full JSON save export/import and `v1/v2 -> v3` non-destructive schema migration (`migrateWorldState`).
 
-### Stage 2 — Chicago World (Complete)
-- Custom illustrated interactive 1986 Chicago Street Atlas (Lake Michigan, Chicago River & bridges, 12 neighborhoods, 5 Italian-American families with dynamic territory influence overlays, pan/zoom/search/filters, non-overlapping interactive markers, and vintage Property Dossier sheets).
+### Stage 2 — Chicago World & Touch/Pinch Street Atlas (`Alpha 0.1.4` Complete)
+- Custom illustrated interactive 1986 Chicago Street Atlas (`src/core/mapMath.ts` + `CityMapScreen.tsx`) with 12 neighborhoods, 5 Italian-American families with dynamic territory influence overlays, exact SVG-space 1-finger pan & 2-finger pinch-to-zoom, mobile double-tap zoom, desktop cursor-centered wheel zoom, zoom-adaptive `>=44px` marker hitboxes, overlap disambiguation picker, searchable `Places` drawer, toggleable legend (`Key`), and in-container mobile Property Dossier bottom sheets.
 - Deterministic seeded world generation (`Mulberry32`) with persistent NPCs, properties, businesses, and initial history.
 
 ### Stage 3 — Playable Economic Loop & Alpha 0.1.3 / 0.1.3a Economic Reliability (Complete & Reconciled)
@@ -44,6 +44,6 @@
 ---
 
 ## Automated Verification Coverage
-- **Unit & Integration Test Suite (`src/core/simulation.test.ts`):** **61 / 61 passing** deterministic `node:test` suites (40 baseline tests + 21 Alpha 0.1.3a economic reliability regression tests).
+- **Unit & Integration Test Suite (`src/core/simulation.test.ts` + `src/core/mapMath.test.ts`):** **68 / 68 passing** deterministic `node:test` suites (61 unchanged Alpha 0.1.3a simulation & economic reliability tests + 7 new Alpha 0.1.4 SVG map coordinate/gesture/hitbox unit tests).
 - **Multi-Seed Economic Stress Harness (`src/core/auditStressTest.ts`):** Verified across seeds `19861014`, `19860501`, `19861225` over `1, 7, 30, 90, 365` days + 14-day offline catch-up + 8-stage early-game playthrough — exact `$0.00` reconciliation difference at every checkpoint, `0` price-ceiling pinning days, separate `active`/`defaulted`/`total outstanding` debt reporting, flat `~161 KB` save size, and active treasuries across all 5 families.
-- **Build, Lint & Browser Verification:** `npm run build` (Vite), `tsc --noEmit`, and live Chromium inspection pass with zero errors. See `ALPHA_0_1_3A_RELIABILITY_REPORT.md` and `ALPHA_0_1_3_ECONOMY_REPORT.md` for complete data tables.
+- **Build, Lint & Multi-Viewport Browser Verification:** `npm run build` (Vite), `tsc --noEmit`, and live headless Chromium verification across `360x800`, `390x844`, `412x915`, `430x932`, and `1280x800` pass with zero errors and zero horizontal overflow. See `ALPHA_0_1_4_MOBILE_REPORT.md`, `ALPHA_0_1_3A_RELIABILITY_REPORT.md`, and `ALPHA_0_1_3_ECONOMY_REPORT.md` for complete verification tables.

@@ -2,6 +2,21 @@
 
 All notable changes to **MADE** are documented in this file.
 
+## [Alpha 0.1.4] — Mobile Experience Update
+
+### Added
+- **SVG Map Coordinate & Multi-Touch Gesture Engine (`src/core/mapMath.ts`, `src/core/mapMath.test.ts`):** Pure `1000x1000` `xMidYMid meet` coordinate conversion, viewport-scaled 1-finger panning, true 2-finger pinch-to-zoom centered on midpoint with seamless 2->1 finger release, mobile double-tap zoom, desktop cursor-centered wheel zoom, edge-safe pan clamping, zoom-adaptive `>=44px` marker hitboxes, overlap disambiguation picker (`map-cluster-picker`), and 7 deterministic unit tests (`68 / 68` total passing tests).
+- **Portrait-Friendly Cook County Penitentiary Schematic (`src/components/PrisonScreen.tsx`):** Dedicated 2-column mobile architectural blueprint (`sm:hidden`) displaying all 7 prison wings with legible `12px` labels, active room indicator, and direct tap-to-act controls while preserving the horizontal SVG blueprint on wider screens.
+- **Accessible Map Legend & Search Drawer (`src/components/CityMapScreen.tsx`):** Added toggleable marker legend (`Key`), `44x44px` `+`/`−`/Center/Reset buttons with live zoom readout, and an auto-closing `Places (N)` / Search Results drawer.
+- **Documentation:** Added `ALPHA_0_1_4_MOBILE_REPORT.md` documenting multi-viewport Chromium verification across `360x800`, `390x844`, `412x915`, `430x932`, and `1280x800`.
+
+### Fixed
+- **Mobile Viewport & Safe-Area Foundation (`src/index.css`, `src/App.tsx`, `TopHeader.tsx`, `BottomNav.tsx`, `TitleScreen.tsx`, `CharacterCreation.tsx`, `Modals.tsx`):** Switched rigid `h-screen` containers to `100dvh`, added `env(safe-area-inset-*)` padding, eliminated horizontal page overflow across all screens, upgraded all primary interactive controls across every screen to `>=44px` touch targets, and replaced single-line truncated feedback toasts with a multi-line wrapping feedback banner and `44x44px` Dismiss control.
+- **Mobile Property Dossier Bottom Sheet (`src/components/CityMapScreen.tsx`):** Replaced fixed-pixel `bottom-[56px]` positioning with an in-container dynamic bottom sheet (`max-h-[74%]`) guaranteed never to cover `BottomNav`, added sticky header + independent body scroll, and synchronized offer reviewing quantities reactively on offer updates/exhaustion.
+- **Mobile Copy & Header Wrapping (`TitleScreen.tsx`, `TopHeader.tsx`):** Added touch-specific hint copy on mobile (`sm:hidden`) and responsive brass status-strip wrapping so long ranks, prison labels, and balances remain legible at `360px` width.
+
+---
+
 ## [Alpha 0.1.3a] — Economic Reliability Patch
 
 ### Fixed

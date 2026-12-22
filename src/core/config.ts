@@ -14,7 +14,7 @@ import type {
 
 export const GAME_CONFIG = {
   saveVersion: 3,
-  appVersionLabel: 'Alpha 0.1.3a',
+  appVersionLabel: 'Alpha 0.1.4',
   startYear: 1986,
   startMonthIndex: 9, // October (0-indexed)
   startDayOfMonth: 14, // Tuesday, Oct 14, 1986

@@ -861,7 +861,7 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#160D0A] text-[#E7D2AB]">
+    <div className="h-[100dvh] w-full max-w-full overflow-hidden flex flex-col bg-[#160D0A] text-[#E7D2AB]">
       {/* Persistent Dark-Leather & Brass Top Header */}
       <TopHeader
         world={world}
@@ -880,11 +880,13 @@ export default function App() {
         onOpenSettings={() => setShowSettings(true)}
       />
 
-      {/* Contextual Action Feedback Strip (Non-Blocking) */}
+      {/* Contextual Action Feedback Strip (Non-Blocking, Multi-Line Wrapping on Mobile) */}
       {feedbackBanner && (
         <div
           role="status"
-          className={`shrink-0 px-4 py-2 text-xs font-typewriter border-b flex items-center justify-between gap-3 ${
+          aria-live="polite"
+          data-testid="feedback-banner"
+          className={`shrink-0 pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] py-1.5 text-xs font-typewriter border-b flex items-center justify-between gap-2 transition-colors duration-150 ${
             feedbackBanner.tone === 'error'
               ? 'bg-[#421216] border-[#8B211F] text-[#F2E3C5]'
               : feedbackBanner.tone === 'success'
@@ -892,11 +894,14 @@ export default function App() {
                 : 'bg-[#24140F] border-[#B99254]/45 text-[#E7D2AB]'
           }`}
         >
-          <span className="truncate">{feedbackBanner.text}</span>
+          <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug py-1">
+            {feedbackBanner.text}
+          </span>
           <button
             type="button"
             onClick={() => setFeedbackBanner(null)}
-            className="text-[11px] underline text-[#D2B47A] shrink-0"
+            aria-label="Dismiss notification"
+            className="min-w-[44px] min-h-[44px] px-2.5 flex items-center justify-center text-[11px] uppercase tracking-wider text-[#D2B47A] hover:text-[#F2E3C5] border border-[#B99254]/35 hover:border-[#D2B47A] bg-[#160D0A]/45 shrink-0 transition-colors duration-150"
           >
             Dismiss
           </button>

@@ -89,19 +89,19 @@ export function CharacterCreation({
   };
 
   return (
-    <div className="min-h-screen w-full vintage-leather px-4 py-6 sm:px-8 sm:py-8 overflow-y-auto">
+    <div className="min-h-[100dvh] w-full overflow-x-hidden vintage-leather px-3.5 sm:px-8 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto">
       <div className="max-w-4xl mx-auto">
         {/* Top bar */}
-        <div className="flex items-center justify-between mb-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
           <button
             type="button"
             onClick={onBack}
             className="min-h-[44px] px-3 py-2 flex items-center gap-2 text-xs font-typewriter tracking-wider uppercase text-[#D2B47A] hover:text-[#F2E3C5] border border-[#B99254]/35 bg-[#160D0A]/65"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>{continuingWorldDay ? 'Cancel Retirement' : 'Return to Title'}</span>
           </button>
-          <span className="font-typewriter text-xs text-[#B99254] tracking-widest uppercase">
+          <span className="font-typewriter text-[11px] sm:text-xs text-[#B99254] tracking-widest uppercase">
             {continuingWorldDay
               ? `Persistent Chicago · Day ${continuingWorldDay}`
               : 'Form 86-A · Cook County Personal Intake'}
@@ -238,7 +238,7 @@ export function CharacterCreation({
                   key={p.id}
                   type="button"
                   onClick={() => setPortraitId(p.id)}
-                  className={`min-h-[40px] px-3.5 py-1.5 font-typewriter text-xs border transition-colors ${
+                  className={`min-h-[44px] px-3.5 py-2 font-typewriter text-xs border transition-colors ${
                     portraitId === p.id
                       ? 'bg-[#24140F] text-[#F2E3C5] border-[#24140F]'
                       : 'bg-[#F2E3C5]/80 text-[#261B16] border-[#261B16]/35 hover:border-[#261B16]'

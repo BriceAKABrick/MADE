@@ -45,7 +45,7 @@ export function TitleScreen({
   }, [savedWorld, onContinue, onNewLife, onToggleMute]);
 
   return (
-    <main className="relative min-h-screen w-full overflow-hidden bg-[#160D0A] text-[#E7D2AB] flex flex-col justify-between">
+    <main className="relative min-h-[100dvh] w-full overflow-x-hidden overflow-y-auto bg-[#160D0A] text-[#E7D2AB] flex flex-col justify-between">
       {/* Atmospheric 1986 Chicago Dusk Key Art Backdrop */}
       <div className="absolute inset-0">
         <img
@@ -72,7 +72,7 @@ export function TitleScreen({
       </div>
 
       {/* Subtle Top Utility Row (Audio Mute Only) */}
-      <div className="relative z-10 flex items-center justify-end px-6 pt-5">
+      <div className="relative z-10 flex items-center justify-end px-5 sm:px-6 pt-[max(1.25rem,env(safe-area-inset-top))]">
         <button
           type="button"
           onClick={onToggleMute}
@@ -139,8 +139,13 @@ export function TitleScreen({
       </section>
 
       {/* Single flat, borderless control hint in bottom safe margin */}
-      <footer className="relative z-10 px-6 pb-5 pt-2 flex flex-wrap items-center justify-between gap-4 text-xs font-typewriter text-[#D2B47A]/75">
-        <span>Enter / Space Start · M Mute · Click Properties & Dossiers to Act</span>
+      <footer className="relative z-10 px-5 sm:px-6 pt-2 pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs font-typewriter text-[#D2B47A]/80">
+        <span className="hidden sm:inline">
+          Enter / Space Start · M Mute · Click Properties & Dossiers to Act
+        </span>
+        <span className="sm:hidden">
+          Tap Properties & Dossiers to Act · Pinch Map to Zoom
+        </span>
         <span>{GAME_CONFIG.appVersionLabel} · Local Profile</span>
       </footer>
     </main>

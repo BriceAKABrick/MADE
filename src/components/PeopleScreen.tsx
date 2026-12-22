@@ -208,12 +208,13 @@ export function PeopleScreen({
                   <input
                     id="counter-price"
                     type="number"
+                    inputMode="numeric"
                     min={1}
                     value={
                       counterInputDollars || (suggestedCounter / 100).toFixed(0)
                     }
                     onChange={(e) => setCounterInputDollars(e.target.value)}
-                    className="w-28 min-h-[42px] px-3 bg-[#F2E3C5] border border-[#261B16]/45 font-typewriter text-sm text-[#261B16] tabular-nums"
+                    className="w-28 min-h-[44px] px-3 bg-[#F2E3C5] border border-[#261B16]/45 font-typewriter text-sm text-[#261B16] tabular-nums"
                   />
                   <button
                     type="button"
@@ -221,7 +222,7 @@ export function PeopleScreen({
                       onNegotiationAction('counter', parsedCounterCents);
                       setCounterInputDollars('');
                     }}
-                    className="min-h-[42px] px-4 bg-[#24140F] hover:bg-[#3A2118] text-[#D2B47A] border border-[#B99254]/60 font-typewriter text-xs uppercase tracking-wider"
+                    className="min-h-[44px] px-4 bg-[#24140F] hover:bg-[#3A2118] text-[#D2B47A] border border-[#B99254]/60 font-typewriter text-xs uppercase tracking-wider"
                   >
                     Make Counteroffer
                   </button>
@@ -273,9 +274,9 @@ export function PeopleScreen({
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden vintage-leather">
       {/* Left Column: Contact Book & Families Directory */}
-      <div className="lg:w-[370px] xl:w-[410px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#B99254]/35 flex flex-col min-h-0 max-h-[44vh] lg:max-h-none">
+      <div className="lg:w-[370px] xl:w-[410px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#B99254]/35 flex flex-col min-h-0 max-h-[36dvh] lg:max-h-none">
         {/* Filter Tabs */}
-        <div className="shrink-0 p-2.5 bg-[#1A100C] border-b border-[#B99254]/30 grid grid-cols-4 gap-1">
+        <div className="shrink-0 p-2 bg-[#1A100C] border-b border-[#B99254]/30 grid grid-cols-4 gap-1">
           {(
             [
               ['contacts', 'Contacts'],
@@ -288,9 +289,9 @@ export function PeopleScreen({
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`min-h-[38px] font-typewriter text-[11px] uppercase tracking-wider border transition-colors ${
+              className={`min-h-[44px] font-typewriter text-[11px] uppercase tracking-wide border transition-colors duration-150 ${
                 filter === key
-                  ? 'bg-[#651D20] text-[#F2E3C5] border-[#D2B47A]/70'
+                  ? 'bg-[#651D20] text-[#F2E3C5] border-[#D2B47A]/70 font-semibold'
                   : 'bg-[#24140F] text-[#D2B47A] border-[#B99254]/25 hover:border-[#B99254]/60'
               }`}
             >
@@ -334,7 +335,7 @@ export function PeopleScreen({
                 key={npc.id}
                 type="button"
                 onClick={() => onSelectNpc(npc.id)}
-                className={`w-full p-3 text-left flex items-center gap-3 transition-colors ${
+                className={`w-full min-h-[58px] p-3 text-left flex items-center gap-3 transition-colors duration-150 ${
                   active ? 'bg-[#361614]/85' : 'hover:bg-[#24140F]/80'
                 }`}
               >
@@ -553,7 +554,7 @@ export function PeopleScreen({
                         <button
                           type="button"
                           onClick={() => onCompleteContract(activeContract.id)}
-                          className="w-full min-h-[42px] bg-[#414B2A] hover:bg-[#333C20] text-[#F2E3C5] font-typewriter text-xs uppercase tracking-wider"
+                          className="w-full min-h-[44px] bg-[#414B2A] hover:bg-[#333C20] text-[#F2E3C5] font-typewriter text-xs uppercase tracking-wider"
                         >
                           Deliver & Collect ({formatCents(activeContract.rewardCents)})
                         </button>
@@ -561,7 +562,7 @@ export function PeopleScreen({
                         <button
                           type="button"
                           onClick={() => onAcceptContract(selectedNpc.id)}
-                          className="w-full min-h-[42px] bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] font-typewriter text-xs uppercase tracking-wider"
+                          className="w-full min-h-[44px] bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] font-typewriter text-xs uppercase tracking-wider"
                         >
                           Give Word & Accept Assignment
                         </button>

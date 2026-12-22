@@ -25,22 +25,54 @@
   body,
   #root {
     height: 100%;
+    min-height: 100dvh;
+    width: 100%;
+    max-width: 100%;
     margin: 0;
     padding: 0;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
     background-color: #160D0A;
     color: #E7D2AB;
     font-family: "Libre Baskerville", Georgia, serif;
+    -webkit-text-size-adjust: 100%;
   }
 
   button,
   [role="button"] {
     cursor: pointer;
+    -webkit-tap-highlight-color: rgba(210, 180, 122, 0.16);
+    touch-action: manipulation;
+  }
+
+  button:active:not(:disabled),
+  [role="button"]:active {
+    filter: brightness(1.06);
+  }
+
+  input,
+  select,
+  textarea {
+    scroll-margin-bottom: 5rem;
   }
 
   :focus-visible {
     outline: 2px solid #D2B47A;
     outline-offset: 2px;
   }
+}
+
+.safe-pt {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+.safe-pb {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.safe-px {
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
 }
 
 .font-display {
