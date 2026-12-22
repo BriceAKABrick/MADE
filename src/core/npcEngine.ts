@@ -3,13 +3,21 @@
  * Episodic Memory, and Reusable Negotiation System.
  */
 
-import { PROMOTION_REQUIREMENTS } from './config';
+import { GAME_CONFIG, PROMOTION_REQUIREMENTS } from './config';
 import { awardSkillExperience, buyCommodity, sellCommodity } from './economy';
-import { ensureIntCents, formatCents, recordTransaction } from './money';
+import {
+  ensureIntCents,
+  executeTransfer,
+  formatCents,
+  getAccountBalanceCents,
+  getMarketSellQuoteCents,
+  reconcilePlayerDebtAccount,
+} from './money';
 import { SeededRNG } from './rng';
 import type {
   CommodityId,
   DirectionalRelationship,
+  FinancialAccountId,
   NegotiationSession,
   NPC,
   NPCMemory,
@@ -532,30 +540,71 @@ export function evaluateNegotiationMove(
         return { session: next, outcomeMessage: 'Credit request declined.', completedTrade: false };
       }
 
-      recordTransaction(state, {
-        sourceAccount: 'system_economy',
+      // Lender must actually possess liquid cash (or organization backing) to issue a loan
+      let lenderAccount: FinancialAccountId | null = null;
+      if (npc.cashCents >= loanAmount) {
+        lenderAccount = `npc:${npc.id}`;
+      } else if (
+        npc.organizationId &&
+        state.organizations[npc.organizationId] &&
+        state.organizations[npc.organizationId].treasuryCents >= loanAmount
+      ) {
+        lenderAccount = `org:${npc.organizationId}`;
+      }
+
+      if (!lenderAccount) {
+        next.status = 'rejected';
+        next.npcDialogue = `"I don't have ${formatCents(loanAmount)} liquid cash on hand to lend today."`;
+        return {
+          session: next,
+          outcomeMessage: `${npc.firstName} lacks liquid cash to fund this loan.`,
+          completedTrade: false,
+        };
+      }
+
+      const loanContractId = `loan_${npc.id}_${state.day}_${state.debts.length + 1}`;
+      const tx = executeTransfer(state, {
+        sourceAccount: lenderAccount,
         destinationAccount: 'player_cash',
         amountCents: loanAmount,
         category: 'credit_issued',
         associatedEntityId: npc.id,
         associatedEntityName: `${npc.firstName} ${npc.lastName}`,
+        contractOrEventId: loanContractId,
         description: `7-day personal loan from ${npc.firstName} ${npc.lastName}`,
       });
-      state.accounts.player_debts = ensureIntCents(state.accounts.player_debts + loanAmount);
+      if (!tx.ok) {
+        next.status = 'rejected';
+        next.npcDialogue = `"My cash drawer is short today."`;
+        return { session: next, outcomeMessage: tx.reason ?? 'Loan funding failed.', completedTrade: false };
+      }
+
+      const dueDay = state.day + 7;
       state.debts.push({
         id: `debt_loan_${state.day}_${state.debts.length + 1}`,
         creditorId: npc.id,
         creditorName: `${npc.firstName} ${npc.lastName}`,
         debtorId: 'player',
         debtorName: `${state.player.firstName} ${state.player.lastName}`,
+        obligationType: 'personal_loan',
+        contractOrLeaseId: loanContractId,
         principalCents: loanAmount,
+        accruedChargesCents: 0,
+        paymentsReceivedCents: 0,
         remainingCents: loanAmount,
         interestBpsWeekly: 800,
-        dueDay: state.day + 7,
+        originalDueDay: dueDay,
+        mostRecentDueDay: dueDay,
+        dueDay,
+        nextReviewDay: dueDay,
         reason: `Negotiated cash credit from ${npc.firstName} ${npc.lastName}`,
+        termsSummary: `Unsecured cash loan (8%/wk past Day ${dueDay})`,
+        collateralAssetId: null,
         missedPayments: 0,
+        enforcementStage: 'current',
         status: 'active',
       });
+      reconcilePlayerDebtAccount(state);
       rel.personalObligation = clamp(rel.personalObligation - 20, -100, 100);
       next.status = 'accepted';
       next.npcDialogue = `"Here's ${formatCents(loanAmount)} in twenties. Due in seven days at eight points. Keep your word."`;
@@ -586,22 +635,25 @@ export function evaluateNegotiationMove(
       }
 
       if (extensionFee > 0) {
-        const tx = recordTransaction(state, {
+        const tx = executeTransfer(state, {
           sourceAccount: 'player_cash',
-          destinationAccount: 'system_economy',
+          destinationAccount: `npc:${npc.id}`,
           amountCents: extensionFee,
           category: 'debt_repayment',
           associatedEntityId: npc.id,
           associatedEntityName: `${npc.firstName} ${npc.lastName}`,
+          contractOrEventId: debt.contractOrLeaseId ?? debt.id,
           description: `7-day debt extension fee to ${npc.firstName} ${npc.lastName}`,
         });
         if (!tx.ok) {
           next.npcDialogue = `"You don't even have ${formatCents(extensionFee)} cash for the extension fee."`;
-          return { session: next, outcomeMessage: tx.error ?? 'Insufficient cash.', completedTrade: false };
+          return { session: next, outcomeMessage: tx.reason ?? 'Insufficient cash.', completedTrade: false };
         }
       }
 
       debt.dueDay = Math.max(debt.dueDay, state.day) + 7;
+      debt.mostRecentDueDay = debt.dueDay;
+      debt.nextReviewDay = debt.dueDay;
       rel.resentment = Math.max(0, rel.resentment - 6);
       next.status = 'accepted';
       next.npcDialogue = `"Fair enough. Your marker is moved to Day ${debt.dueDay}. Don't miss twice."`;
@@ -703,90 +755,238 @@ export function evaluateNegotiationMove(
 
 /**
  * Autonomous NPC utility decision tick executed during daily world simulation.
- * NPCs independently trade, expand savings, rotate offers, and adjust family stability.
+ * Alpha 0.1.3 Economic Integrity:
+ * - Zero arbitrary money generation! Saving money NEVER creates cash.
+ * - Every NPC inflow/outflow executes through executeTransfer() against a real funded
+ *   business, organization, commodity market, or explicit external labor/consumer sector.
+ * - Includes realistic stochastic variance so disciplined families (Moretti, Bellini)
+ *   participate dynamically instead of freezing in a deterministic saveUtility rut.
  */
 export function runAutonomousNPCDecisions(state: WorldState, rng: SeededRNG): number {
   let familyDevelopments = 0;
   const npcList = Object.values(state.npcs).filter((n) => n.status === 'active');
 
-  // Tier 1/2 batched autonomous actions (select 6 active NPCs per day for meaningful, readable simulation)
   for (let i = 0; i < 6; i++) {
     const npc = rng.pick(npcList);
     if (!npc) continue;
 
-    // Score candidate autonomous actions using personality & goals
+    // Balanced utility scoring with daily situational variance (fixes Moretti/Bellini rut)
     const tradeUtility =
-      npc.personality.greed * 0.5 +
-      npc.personality.ambition * 0.4 -
-      npc.personality.caution * 0.2 +
-      rng.int(-10, 10);
+      npc.personality.greed * 0.45 +
+      npc.personality.ambition * 0.42 -
+      npc.personality.caution * 0.15 +
+      rng.int(-16, 16);
     const saveUtility =
-      npc.personality.caution * 0.6 +
-      npc.personality.discipline * 0.5 +
-      (npc.debtsCents > 0 ? 25 : 0);
+      npc.personality.caution * 0.45 +
+      npc.personality.discipline * 0.35 +
+      (npc.debtsCents > 0 ? 32 : 0) +
+      rng.int(-14, 14);
     const familyUtility = npc.organizationId
-      ? npc.personality.loyalty * 0.6 + npc.personality.ambition * 0.35
-      : -50;
+      ? npc.personality.loyalty * 0.52 + npc.personality.ambition * 0.38 + rng.int(-14, 14)
+      : -100;
 
     if (familyUtility >= tradeUtility && familyUtility >= saveUtility && npc.organizationId) {
       const org = state.organizations[npc.organizationId];
       if (org) {
-        const contribution = rng.int(12000, 48000);
-        org.treasuryCents = ensureIntCents(org.treasuryCents + contribution);
-        npc.cashCents = ensureIntCents(npc.cashCents + Math.round(contribution * 0.4));
-        const hood = state.neighborhoods[npc.neighborhoodId];
-        if (hood) {
-          hood.familyInfluence[org.id] = clamp((hood.familyInfluence[org.id] ?? 20) + 1, 0, 100);
+        // Funded internal tribute (NPC -> Org) or funded operating stipend (Org -> NPC)
+        if (npc.cashCents > 180000) {
+          const tribute = Math.min(
+            Math.round((npc.cashCents - 150000) * rng.float(0.08, 0.16)),
+            35000
+          );
+          if (tribute >= 2000) {
+            const tx = executeTransfer(state, {
+              sourceAccount: `npc:${npc.id}`,
+              destinationAccount: `org:${org.id}`,
+              amountCents: tribute,
+              category: 'npc_tribute',
+              associatedEntityId: org.id,
+              associatedEntityName: org.name,
+              description: `${npc.firstName} ${npc.lastName} remitted funded family tribute to ${org.shortName}`,
+              recordInPlayerLedger: false,
+            });
+            if (tx.ok) {
+              const hood = state.neighborhoods[npc.neighborhoodId];
+              if (hood) {
+                hood.familyInfluence[org.id] = clamp((hood.familyInfluence[org.id] ?? 20) + 1, 0, 100);
+              }
+              familyDevelopments += 1;
+              state.simulationLog.unshift({
+                id: `log_${state.day}_${state.simulationLog.length + 1}`,
+                day: state.day,
+                timeLabel: 'Daily Tick',
+                actor: `${npc.firstName} ${npc.lastName}`,
+                action: `Remitted ${formatCents(tribute)} tribute to ${org.shortName}`,
+                rationale: `Funded from personal surplus (${formatCents(npc.cashCents)} remaining); reinforced district standing.`,
+              });
+            }
+          }
+        } else if (org.treasuryCents > 500000) {
+          const stipend = rng.int(12000, 26000);
+          const tx = executeTransfer(state, {
+            sourceAccount: `org:${org.id}`,
+            destinationAccount: `npc:${npc.id}`,
+            amountCents: stipend,
+            category: 'npc_income',
+            associatedEntityId: org.id,
+            associatedEntityName: org.name,
+            description: `${org.shortName} paid funded operational stipend to ${npc.firstName} ${npc.lastName}`,
+            recordInPlayerLedger: false,
+          });
+          if (tx.ok) {
+            familyDevelopments += 1;
+            state.simulationLog.unshift({
+              id: `log_${state.day}_${state.simulationLog.length + 1}`,
+              day: state.day,
+              timeLabel: 'Daily Tick',
+              actor: `${npc.firstName} ${npc.lastName}`,
+              action: `Drew ${formatCents(stipend)} stipend from ${org.shortName}`,
+              rationale: `Organization funded operational allowance directly from treasury.`,
+            });
+          }
         }
-        familyDevelopments += 1;
-        state.simulationLog.unshift({
-          id: `log_${state.day}_${state.simulationLog.length + 1}`,
-          day: state.day,
-          timeLabel: 'Daily Tick',
-          actor: `${npc.firstName} ${npc.lastName}`,
-          action: `Strengthened ${org.shortName} operations`,
-          rationale: `Loyalty (${npc.personality.loyalty}) & family goal outweighed personal risk; added ${formatCents(contribution)} to treasury.`,
-        });
       }
     } else if (tradeUtility >= saveUtility) {
-      // NPC executes real market trade affecting actual supply/demand
-      const comm = rng.pick(Object.values(state.market));
-      const qty = rng.int(2, 6);
-      if (npc.cashCents >= qty * comm.currentPriceCents && rng.chance(0.55)) {
-        npc.cashCents -= qty * comm.currentPriceCents;
-        comm.availableSupply = Math.max(12, comm.availableSupply - qty);
-        comm.currentDemand = Math.min(360, comm.currentDemand + qty);
-        state.simulationLog.unshift({
-          id: `log_${state.day}_${state.simulationLog.length + 1}`,
-          day: state.day,
-          timeLabel: 'Daily Tick',
-          actor: `${npc.firstName} ${npc.lastName}`,
-          action: `Bought ${qty}x ${comm.name}`,
-          rationale: `High commercial ambition (${npc.personality.ambition}) saw favorable wholesale pricing.`,
+      // 1. Check if NPC owns a profitable open business with surplus operating cash -> funded dividend
+      const ownedBiz = Object.values(state.businesses).find(
+        (b) => b.ownerId === npc.id && b.isOpen && b.operatingFundsCents > 220000
+      );
+      if (ownedBiz) {
+        const draw = Math.min(35000, Math.round((ownedBiz.operatingFundsCents - 180000) * 0.25));
+        if (draw >= 2500) {
+          executeTransfer(state, {
+            sourceAccount: `biz:${ownedBiz.id}`,
+            destinationAccount: `npc:${npc.id}`,
+            amountCents: draw,
+            category: 'business_owner_draw',
+            associatedEntityId: ownedBiz.id,
+            associatedEntityName: ownedBiz.name,
+            description: `${npc.firstName} ${npc.lastName} drew funded profit from ${ownedBiz.name}`,
+            recordInPlayerLedger: false,
+          });
+          state.simulationLog.unshift({
+            id: `log_${state.day}_${state.simulationLog.length + 1}`,
+            day: state.day,
+            timeLabel: 'Daily Tick',
+            actor: `${npc.firstName} ${npc.lastName}`,
+            action: `Drew ${formatCents(draw)} profit from ${ownedBiz.name}`,
+            rationale: `Funded business surplus distributed to owner account.`,
+          });
+          continue;
+        }
+      }
+
+      // 2. Civic / legal / law-enforcement salaried roles earn explicit tracked external wages
+      const isSalariedCivic =
+        npc.roleCategory === 'detective' ||
+        npc.roleCategory === 'federal_agent' ||
+        npc.roleCategory === 'judge' ||
+        npc.roleCategory === 'lawyer' ||
+        npc.roleCategory === 'guard';
+      if (isSalariedCivic) {
+        const salary =
+          npc.roleCategory === 'judge' || npc.roleCategory === 'lawyer'
+            ? rng.int(14000, 22000)
+            : rng.int(8500, 13000);
+        executeTransfer(state, {
+          sourceAccount: 'external_labor_market',
+          destinationAccount: `npc:${npc.id}`,
+          amountCents: salary,
+          category: 'npc_income',
+          associatedEntityId: npc.id,
+          associatedEntityName: `${npc.firstName} ${npc.lastName}`,
+          description: `External salaried compensation (${npc.occupation})`,
+          recordInPlayerLedger: false,
         });
-      } else {
-        const profit = rng.int(6500, 26000);
-        npc.cashCents = ensureIntCents(npc.cashCents + profit);
-        comm.availableSupply = Math.min(360, comm.availableSupply + qty);
+        continue;
+      }
+
+      // 3. Otherwise execute a real, funded market purchase against finite supply
+      const comm = rng.pick(Object.values(state.market));
+      const qty = rng.int(1, 3);
+      const askPrice = getMarketSellQuoteCents(state, comm.id);
+      const cost = ensureIntCents(qty * askPrice);
+      if (comm.availableSupply >= qty && npc.cashCents >= cost + 50000) {
+        const tx = executeTransfer(state, {
+          sourceAccount: `npc:${npc.id}`,
+          destinationAccount: `market:${comm.id}`,
+          amountCents: cost,
+          category: 'trade_purchase',
+          associatedEntityId: comm.id,
+          associatedEntityName: comm.name,
+          description: `${npc.firstName} ${npc.lastName} bought ${qty}x ${comm.name}`,
+          recordInPlayerLedger: false,
+        });
+        if (tx.ok) {
+          comm.availableSupply = Math.max(0, comm.availableSupply - qty);
+          comm.recentDemand = (comm.recentDemand ?? 0) + qty;
+          state.simulationLog.unshift({
+            id: `log_${state.day}_${state.simulationLog.length + 1}`,
+            day: state.day,
+            timeLabel: 'Daily Tick',
+            actor: `${npc.firstName} ${npc.lastName}`,
+            action: `Bought ${qty}x ${comm.name} (${formatCents(cost)})`,
+            rationale: `Funded wholesale acquisition at ask quote ${formatCents(askPrice)}.`,
+          });
+        }
+      } else if (comm.availableSupply < qty) {
+        comm.attemptedDemand = (comm.attemptedDemand ?? 0) + qty;
       }
     } else {
-      // Pay down personal debt or consolidate savings
-      if (npc.debtsCents > 0) {
-        const pay = Math.min(npc.debtsCents, Math.round(npc.cashCents * 0.2));
-        npc.debtsCents -= pay;
-        npc.cashCents -= pay;
-      } else {
-        npc.cashCents += rng.int(4000, 12000);
+      // Save / debt-service action: NEVER creates money!
+      if (npc.debtsCents > 0 && npc.cashCents >= 5000) {
+        const pay = Math.min(npc.debtsCents, Math.round(npc.cashCents * 0.15));
+        if (pay > 0) {
+          const tx = executeTransfer(state, {
+            sourceAccount: `npc:${npc.id}`,
+            destinationAccount: 'external_landlords',
+            amountCents: pay,
+            category: 'debt_repayment',
+            associatedEntityId: npc.id,
+            associatedEntityName: `${npc.firstName} ${npc.lastName}`,
+            description: `${npc.firstName} ${npc.lastName} paid down personal debt`,
+            recordInPlayerLedger: false,
+          });
+          if (tx.ok) {
+            npc.debtsCents = Math.max(0, ensureIntCents(npc.debtsCents - pay));
+          }
+        }
+      } else if (npc.cashCents > 35000) {
+        // Realistic modest daily personal living spending (explicitly tracked external outflow)
+        const livingSpend = rng.int(2200, 5200);
+        executeTransfer(state, {
+          sourceAccount: `npc:${npc.id}`,
+          destinationAccount: 'external_consumer_sector',
+          amountCents: livingSpend,
+          category: 'bills',
+          associatedEntityId: npc.id,
+          associatedEntityName: `${npc.firstName} ${npc.lastName}`,
+          description: `${npc.firstName} ${npc.lastName} personal household expenses`,
+          recordInPlayerLedger: false,
+        });
       }
     }
   }
 
-  // Refresh expired property trade offers using live market prices
+  // Refresh expired property trade offers using live market quotes & real counterparty liquidity
   for (const prop of Object.values(state.properties)) {
     if (prop.activeOffer && prop.activeOffer.expiresDay < state.day) {
       prop.activeOffer = null;
     }
-    if (!prop.activeOffer && (prop.category === 'warehouse' || prop.category === 'grocery_store' || prop.category === 'restaurant' || prop.category === 'bar' || prop.category === 'docks')) {
+    const linkedBiz = prop.businessId ? state.businesses[prop.businessId] : null;
+    if (linkedBiz && !linkedBiz.isOpen) {
+      prop.activeOffer = null;
+      continue;
+    }
+
+    if (
+      !prop.activeOffer &&
+      (prop.category === 'warehouse' ||
+        prop.category === 'grocery_store' ||
+        prop.category === 'restaurant' ||
+        prop.category === 'bar' ||
+        prop.category === 'docks')
+    ) {
       if (rng.chance(0.45)) {
         const candidateCommodities: CommodityId[] =
           prop.category === 'grocery_store'
@@ -799,27 +999,55 @@ export function runAutonomousNPCDecisions(state: WorldState, rng: SeededRNG): nu
         const cId = rng.pick(candidateCommodities);
         const comm = state.market[cId];
         const isSellToPlayer = prop.category === 'warehouse' || prop.category === 'docks';
-        const priceFactor = isSellToPlayer ? rng.float(0.86, 0.98) : rng.float(1.08, 1.24);
+
+        // Realistic spread-aware pricing: prevents instant risk-free Spot Market flipping while
+        // preserving genuine cross-district hauling & negotiation margins.
+        const priceFactor = isSellToPlayer ? rng.float(0.95, 1.05) : rng.float(1.01, 1.11);
+        const unitPrice = ensureIntCents(comm.currentPriceCents * priceFactor);
+
+        // Identify real funded counterparty account
+        let counterpartyAccountId: FinancialAccountId = 'external_consumer_sector';
+        if (linkedBiz) {
+          counterpartyAccountId = `biz:${linkedBiz.id}`;
+        } else if (prop.ownerId.startsWith('org_')) {
+          counterpartyAccountId = `org:${prop.ownerId}`;
+        } else if (prop.ownerId.startsWith('npc_')) {
+          counterpartyAccountId = `npc:${prop.ownerId}`;
+        } else if (prop.managerNpcId && state.npcs[prop.managerNpcId]) {
+          counterpartyAccountId = `npc:${prop.managerNpcId}`;
+        }
+
+        let qty = rng.int(3, 7);
+        if (!isSellToPlayer) {
+          // Ensure buyer actually has funds to pay for the offer quantity!
+          const buyerFunds = getAccountBalanceCents(state, counterpartyAccountId);
+          const maxAffordableQty = unitPrice > 0 ? Math.floor((buyerFunds * 0.7) / unitPrice) : 0;
+          if (maxAffordableQty < 1) continue;
+          qty = Math.min(qty, maxAffordableQty);
+        }
+
         prop.activeOffer = {
           id: `offer_${prop.id}_${state.day}`,
+          offerVersion: state.day,
           commodityId: cId,
           side: isSellToPlayer ? 'sell_to_player' : 'buy_from_player',
-          quantityAvailable: rng.int(3, 8),
-          unitPriceCents: ensureIntCents(comm.currentPriceCents * priceFactor),
+          quantityAvailable: qty,
+          unitPriceCents: unitPrice,
           expiresDay: state.day + rng.int(2, 4),
           brokerNpcId: prop.managerNpcId ?? 'npc_romano_broker',
+          counterpartyAccountId,
           isUnderground: comm.isRestricted,
           heatImpact: comm.isRestricted ? rng.int(6, 11) : 0,
           note: isSellToPlayer
             ? `Wholesale lot available directly at ${prop.name}.`
-            : `${prop.name} seeking immediate delivery at spot premium.`,
+            : `${prop.name} seeking funded local delivery.`,
         };
       }
     }
   }
 
-  if (state.simulationLog.length > 120) {
-    state.simulationLog.length = 120;
+  if (state.simulationLog.length > GAME_CONFIG.maxSimLogRecords) {
+    state.simulationLog.length = GAME_CONFIG.maxSimLogRecords;
   }
 
   return familyDevelopments;

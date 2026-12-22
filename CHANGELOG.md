@@ -2,6 +2,34 @@
 
 All notable changes to **MADE** are documented in this file.
 
+## [Alpha 0.1.3] — Economic Integrity
+
+### Added
+- **Central Financial Transaction Engine (`src/core/money.ts`):** Atomic integer-cent `executeTransfer()` across all tracked and external-sector accounts with unique `txId` idempotency (`processedTxIds`), strict non-integer/negative rejection, and `reconcileWorldEconomy()` proving `$0.00` world-wide conservation drift.
+- **Spot Market Realism (`src/core/economy.ts`, `src/components/LedgerScreen.tsx`):** Separate Ask (`+8.5%`) and Bid (`-8.5%`) quotes, finite Exchange inventory (`availableSupply`), finite Exchange buyer cash budgets (`purchasingBudgetCents`), physical handling time (`20–35 min`), stale property offer validation (`offerVersion`, `expiresDay`), prison trade blocks, and pre-confirmation Trade Previews with instant-liquidation spread warnings.
+- **Business Capital Separation & Insolvency Closure:** Real daily commercial rent billed to real landlords, explicit `contributeBusinessCapital()` / `withdrawBusinessFunds()` controls, and persistent `insolvent_closed` business shutdowns with occupancy zeroing, offer/job removal, and player layoff notices.
+- **Debt Consolidation, Staged Eviction & Recovery Mechanics:** Consolidated recurring arrears (`recordOrConsolidateArrears`), distinct private/secured loan records, explicit collateral repossession on secured default, staged landlord eviction (`grace -> formal_notice -> final_warning -> evicted`), `PendingDecision` offline eviction protection, `sellPossession()`, `changeHousingTier()` (`$16 / $46 / $68`), and partial debt repayments (`$50 / 25% / Full`).
+- **Non-Destructive Save Migration (`v1/v2 -> v3`) & Verification Suite:** Automatic consolidation of legacy duplicate recurring debt rows with exact cent preservation, expanded automated test suite (`40 / 40` passing tests), and multi-seed 365-day stress + early-game playthrough harness (`src/core/auditStressTest.ts`).
+- **Documentation:** Added `ALPHA_0_1_3_ECONOMY_REPORT.md`, `ECONOMY_BALANCE.md`, and `DATABASE_SCHEMA.md`.
+
+### Fixed
+- **Eliminated Arbitrary NPC Money Creation & Family Rut (`src/core/npcEngine.ts`):** Removed fake `save_cash` cash fabrication (`+$286,763.24` 1-year inflation in Alpha 0.1.2) and broke deterministic Moretti/Bellini utility stalls so all 5 family treasuries are economically active.
+- **Eliminated Commodity Ceiling Pinning:** Added price-responsive replenishment and demand dampening so `produce` and `olive_oil` fluctuate cleanly (`0` limit days over 365 days across all 3 seeds, down from permanent `3.0x` ceiling pinning).
+- **Unified Nightly Obligations Parity:** Synchronized CityMap Dossier, Ledger Accounts, People Negotiation Desk, Life Record, Inbox, and midnight ticks on `getUpcomingObligationsBreakdown()` (`Rent $46 + Living $18 = $64`).
+- **Mobile Ledger Tabs:** Fixed hidden horizontal overflow on portrait phones via responsive 2x2 tab grid (`grid-cols-2 sm:flex`).
+
+### Removed
+- **Public Production Developer Cheats:** Permanently removed `+$5,000 Test Capital`, `+1 / +7 Days`, `Test Warrant & Prison`, and `Open Alpha Simulation Audit Tools` from production UI (`Modals.tsx`, `App.tsx`).
+
+---
+
+## [Alpha 0.1.2] — Comprehensive Gameplay & Architecture Audit
+
+### Added
+- Completed exhaustive technical, economic, persistence, and gameplay audit documented in `ALPHA_0_1_2_AUDIT.md`, establishing honest baseline metrics and the Alpha 0.1.3 economic remediation roadmap.
+
+---
+
 ## [Alpha 0.1.1] — Stage 5 Completion & Stage 6 Kickoff
 
 ### Fixed

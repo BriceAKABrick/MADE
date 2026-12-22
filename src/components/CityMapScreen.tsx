@@ -20,6 +20,8 @@ import {
   buildPurchaseForecast,
   formatCents,
   getPlayerStorageSummary,
+  getTradeHandlingMinutes,
+  getUpcomingObligations,
 } from '../core/money';
 import type { NeighborhoodId, Property, WorldState } from '../core/types';
 import { VintagePropertyPhoto } from './VintageArt';
@@ -69,6 +71,7 @@ export function CityMapScreen({
     : null;
 
   const storage = getPlayerStorageSummary(world);
+  const obligations = getUpcomingObligations(world);
 
   const visibleProperties = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -717,9 +720,12 @@ export function CityMapScreen({
                 </div>
               )}
               <div>
-                <span className="text-[#261B16]/65 block text-[10px] uppercase">Your Rent Tonight</span>
-                <span className="font-semibold text-[#8B211F] tabular-nums">
-                  {formatCents(world.player.dailyRentCents)}
+                <span className="text-[#261B16]/65 block text-[10px] uppercase">Due Tonight</span>
+                <span className="font-semibold text-[#8B211F] tabular-nums block">
+                  {formatCents(obligations.totalCents)}
+                </span>
+                <span className="text-[10px] text-[#261B16]/70 block truncate" title={obligations.label}>
+                  {obligations.label}
                 </span>
               </div>
             </div>
@@ -806,20 +812,32 @@ export function CityMapScreen({
                         </div>
                       </div>
 
-                      {/* Exact Financial Pre-Confirmation Forecast (Section 9) */}
+                      {/* Exact Financial Pre-Confirmation Forecast (Unified Obligations + Handling Time) */}
                       {activeOfferForecast && (
                         <div className="bg-[#E7D2AB]/85 border border-[#261B16]/30 p-2.5 font-typewriter text-xs space-y-1">
                           <div className="flex justify-between">
                             <span>Cash on hand</span>
                             <span className="tabular-nums">{formatCents(activeOfferForecast.cashOnHandCents)}</span>
                           </div>
-                          <div className="flex justify-between text-[#8B211F]">
-                            <span>{activeOfferForecast.obligationLabel}</span>
-                            <span className="tabular-nums">-{formatCents(activeOfferForecast.upcomingObligationsCents)}</span>
-                          </div>
+                          {activeOfferForecast.obligationBreakdown.items.map((item, idx) => (
+                            <div key={`${item.category}_${idx}`} className="flex justify-between text-[11px] text-[#8B211F]/90">
+                              <span>{item.label}</span>
+                              <span className="tabular-nums">-{formatCents(item.amountCents)}</span>
+                            </div>
+                          ))}
                           <div className="flex justify-between text-[#8B211F]">
                             <span>Offer total ({qty}x)</span>
                             <span className="tabular-nums">-{formatCents(activeOfferForecast.purchaseCostCents)}</span>
+                          </div>
+                          <div className="flex justify-between text-[#261B16]/75 text-[11px]">
+                            <span>Loading & handling time</span>
+                            <span className="tabular-nums">
+                              {getTradeHandlingMinutes(
+                                world.player.currentNeighborhoodId,
+                                selectedProperty.neighborhoodId
+                              )}{' '}
+                              min
+                            </span>
                           </div>
                           <div className="flex justify-between border-t border-[#261B16]/30 pt-1 font-semibold">
                             <span>Projected balance</span>
@@ -846,6 +864,16 @@ export function CityMapScreen({
                           <div className="flex justify-between">
                             <span>Your stock in storage</span>
                             <span className="tabular-nums">{playerOwnedQtyOfOffer} {comm.unitLabel}(s)</span>
+                          </div>
+                          <div className="flex justify-between text-[#261B16]/75 text-[11px]">
+                            <span>Loading & handling time</span>
+                            <span className="tabular-nums">
+                              {getTradeHandlingMinutes(
+                                world.player.currentNeighborhoodId,
+                                selectedProperty.neighborhoodId
+                              )}{' '}
+                              min
+                            </span>
                           </div>
                           <div className="flex justify-between text-[#414B2A] font-semibold">
                             <span>Cash payout</span>

@@ -77,17 +77,34 @@ export type PropertyCategory =
   | 'courthouse'
   | 'prison';
 
+export type ExternalSectorAccountId =
+  | 'external_consumer_sector'
+  | 'external_wholesale_producers'
+  | 'external_landlords'
+  | 'external_labor_market'
+  | 'external_municipal_court'
+  | 'external_bank_interest'
+  | 'external_retail_dealers';
+
+export type LegacySystemAccountId =
+  | 'system_economy'
+  | 'system_employer'
+  | 'system_landlord'
+  | 'system_tax_and_fees'
+  | 'system_organization';
+
 export type FinancialAccountId =
   | 'player_cash'
   | 'player_bank'
   | 'player_business_funds'
   | 'player_receivables'
   | 'player_debts'
-  | 'system_economy'
-  | 'system_employer'
-  | 'system_landlord'
-  | 'system_tax_and_fees'
-  | 'system_organization';
+  | ExternalSectorAccountId
+  | LegacySystemAccountId
+  | `npc:${string}`
+  | `biz:${string}`
+  | `org:${string}`
+  | `market:${CommodityId}`;
 
 export type TransactionCategory =
   | 'employment'
@@ -97,6 +114,13 @@ export type TransactionCategory =
   | 'bills'
   | 'business_revenue'
   | 'business_expense'
+  | 'business_rent'
+  | 'business_restock'
+  | 'business_capital_contribution'
+  | 'business_owner_draw'
+  | 'market_replenishment'
+  | 'npc_income'
+  | 'npc_tribute'
   | 'payroll'
   | 'property_purchase'
   | 'bank_transfer'
@@ -108,9 +132,82 @@ export type TransactionCategory =
   | 'commissary'
   | 'favor_or_gift'
   | 'possession_purchase'
+  | 'possession_sale'
   | 'bail_bond'
   | 'contract_payout'
   | 'initial_capital';
+
+export type TransactionStatus = 'completed' | 'rejected';
+
+export interface EconomicFlowStats {
+  openingTrackedSupplyCents: number;
+  externalInflowsCents: number;
+  externalOutflowsCents: number;
+  inflowsBySector: Record<string, number>;
+  outflowsBySector: Record<string, number>;
+  totalTransactionsCount: number;
+  rejectedTransactionsCount: number;
+  processedTxIds: string[];
+}
+
+export interface EconomyReconciliationReport {
+  openingTrackedSupplyCents: number;
+  currentTrackedSupplyCents: number;
+  externalInflowsCents: number;
+  externalOutflowsCents: number;
+  expectedTrackedSupplyCents: number;
+  reconciliationDifferenceCents: number;
+  breakdown: {
+    playerCashCents: number;
+    playerBankCents: number;
+    playerBusinessFundsCents: number;
+    npcCashCents: number;
+    npcBusinessFundsCents: number;
+    orgTreasuryCents: number;
+    marketBudgetCents: number;
+  };
+  inflowsBySector: Record<string, number>;
+  outflowsBySector: Record<string, number>;
+}
+
+export type ObligationLineCategory =
+  | 'rent'
+  | 'living_expense'
+  | 'possession_upkeep'
+  | 'due_debt'
+  | 'kick_up';
+
+export interface ObligationLineItem {
+  category: ObligationLineCategory;
+  label: string;
+  amountCents: number;
+  creditorName?: string;
+}
+
+export interface ObligationBreakdown {
+  periodLabel: string;
+  rentCents: number;
+  livingCents: number;
+  upkeepCents: number;
+  dueDebtsCents: number;
+  kickUpCents: number;
+  nightlyTotalCents: number;
+  totalCents: number;
+  items: ObligationLineItem[];
+}
+
+export type HousingTierId = 'boarding_room' | 'walkup_apartment' | 'comfortable_flat';
+
+export interface PendingDecision {
+  id: string;
+  dayCreated: number;
+  deadlineDay: number;
+  category: 'housing_eviction' | 'debt_default' | 'business_insolvency';
+  title: string;
+  summary: string;
+  relatedEntityId: string;
+  resolved: boolean;
+}
 
 export interface SkillProgress {
   value: number; // 0..100
@@ -138,18 +235,46 @@ export interface Possession {
   description: string;
 }
 
+export type DebtObligationType =
+  | 'rent_arrears'
+  | 'living_arrears'
+  | 'business_rent'
+  | 'business_payroll'
+  | 'personal_loan'
+  | 'trade_credit'
+  | 'secured_loan';
+
+export type DebtEnforcementStage =
+  | 'current'
+  | 'reminder'
+  | 'formal_notice'
+  | 'payment_demand'
+  | 'negotiation_window'
+  | 'terminated'
+  | 'defaulted';
+
 export interface DebtRecord {
   id: string;
   creditorId: string;
   creditorName: string;
   debtorId: string;
   debtorName: string;
+  obligationType?: DebtObligationType;
+  contractOrLeaseId?: string;
   principalCents: number;
+  accruedChargesCents?: number;
+  paymentsReceivedCents?: number;
   remainingCents: number;
   interestBpsWeekly: number; // basis points (e.g. 500 = 5%)
+  originalDueDay?: number;
+  mostRecentDueDay?: number;
   dueDay: number;
+  nextReviewDay?: number;
   reason: string;
+  termsSummary?: string;
+  collateralAssetId?: string | null;
   missedPayments: number;
+  enforcementStage?: DebtEnforcementStage;
   status: 'active' | 'paid' | 'defaulted';
 }
 
@@ -208,6 +333,8 @@ export interface PlayerCharacter {
   weaknessTrait: string;
   homeNeighborhoodId: NeighborhoodId;
   residencePropertyId: string;
+  housingTier?: HousingTierId;
+  evictedCount?: number;
   currentNeighborhoodId: NeighborhoodId;
   organizationId: string | null;
   rank: FamilyRank;
@@ -243,6 +370,7 @@ export interface FinancialAccounts {
 
 export interface LedgerEntry {
   id: string;
+  txId?: string;
   timestampMinutes: number; // minutes since Day 1 00:00
   day: number;
   sourceAccount: FinancialAccountId;
@@ -251,7 +379,9 @@ export interface LedgerEntry {
   category: TransactionCategory;
   associatedEntityId: string | null;
   associatedEntityName: string;
+  contractOrEventId?: string | null;
   description: string;
+  status?: TransactionStatus;
   playerCashAfterCents: number;
   playerBankAfterCents: number;
 }
@@ -279,12 +409,14 @@ export interface Neighborhood {
 
 export interface TradeOffer {
   id: string;
+  offerVersion?: number;
   commodityId: CommodityId;
   side: 'sell_to_player' | 'buy_from_player';
   quantityAvailable: number;
   unitPriceCents: number;
   expiresDay: number;
   brokerNpcId: string;
+  counterpartyAccountId?: FinancialAccountId;
   isUnderground: boolean;
   heatImpact: number;
   note: string;
@@ -300,6 +432,7 @@ export interface Property {
   y: number;
   ownerId: string; // 'player' | npcId | orgId | 'city_chicago'
   ownerName: string;
+  landlordAccountId?: FinancialAccountId;
   controllingOrgId: string | null;
   valueCents: number;
   dailyRentCents: number;
@@ -327,6 +460,7 @@ export interface BusinessRecord {
   name: string;
   businessType: BusinessType;
   ownerId: string;
+  landlordAccountId?: FinancialAccountId;
   neighborhoodId: NeighborhoodId;
   managerNpcId: string | null;
   employeeCount: number;
@@ -341,8 +475,12 @@ export interface BusinessRecord {
   quality: number; // 0..100
   reputation: number; // 0..100
   lastDailyRevenueCents: number;
+  lastDailyRentPaidCents?: number;
   lastDailyProfitCents: number;
   isOpen: boolean;
+  closureStatus?: 'open' | 'insolvent_closed' | 'owner_closed';
+  closedDay?: number | null;
+  consecutiveInsolventDays?: number;
   shortageDays: number;
   totalLifetimeProfitCents: number;
 }
@@ -356,10 +494,24 @@ export interface CommodityMarketState {
   basePriceCents: number;
   currentPriceCents: number;
   previousPriceCents: number;
+  buyQuoteCents?: number; // BID: what exchange pays a seller
+  sellQuoteCents?: number; // ASK: what a buyer pays the exchange
   elasticity: number;
   smoothingFactor: number;
   availableSupply: number;
+  normalStockTarget?: number;
+  replenishmentRate?: number;
+  storageCapacity?: number;
+  purchasingBudgetCents?: number;
+  targetBudgetCents?: number;
+  locationNeighborhoodId?: NeighborhoodId;
+  inventoryOwnerId?: string;
   currentDemand: number;
+  recentDemand?: number;
+  attemptedDemand?: number;
+  recentSupply?: number;
+  lastPriceUpdateDay?: number;
+  daysAtPriceLimit?: number;
   isRestricted: boolean;
   priceHistoryCents: number[];
 }
@@ -681,6 +833,8 @@ export interface WorldState {
   scheduled: ScheduledMarker;
   settings: WorldSettings;
   rngState: number;
+  economicFlowStats?: EconomicFlowStats;
+  pendingDecisions?: PendingDecision[];
   pendingReturnSummary: OfflineReturnSummary | null;
   tutorialStep: number; // 0..4, 4 = complete
 }
@@ -689,11 +843,28 @@ export interface PurchaseForecast {
   cashOnHandCents: number;
   upcomingObligationsCents: number;
   obligationLabel: string;
+  obligationBreakdown: ObligationBreakdown;
   purchaseCostCents: number;
   projectedBalanceCents: number;
   availableStorageUnits: number;
   requiredStorageUnits: number;
   canAffordCash: boolean;
   hasStorageRoom: boolean;
+  warnings: string[];
+}
+
+export interface TradePreview {
+  side: 'buy' | 'sell';
+  commodityId: CommodityId;
+  quantity: number;
+  unitPriceCents: number;
+  totalAmountCents: number;
+  estimatedCostBasisCents: number;
+  estimatedNetProfitCents: number;
+  handlingMinutes: number;
+  counterpartyAvailableUnits: number;
+  counterpartyBudgetCents: number | null;
+  canExecute: boolean;
+  blockingReason: string | null;
   warnings: string[];
 }

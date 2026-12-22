@@ -1,14 +1,33 @@
 /**
- * MADE Alpha 0.1.2 — Isolated Living World Stress Test & Diagnostic Harness
+ * MADE Alpha 0.1.3 — Multi-Seed Economic Integrity Stress Test & Early-Game Validation Harness
  * Creates temporary in-memory worlds only (never touches localStorage or existing saves).
  * Run via: npx --yes tsx src/core/auditStressTest.ts
  */
 
 import { performance } from 'node:perf_hooks';
 import { createNewWorld } from './worldGen';
-import { advanceSimulationTime } from './simulation';
-import { evaluateNegotiationMove, startNegotiation } from './npcEngine';
-import { formatCents } from './money';
+import { advanceSimulationTime, processOfflineCatchUp } from './simulation';
+import {
+  acceptEmployment,
+  buyCommodity,
+  buyPossession,
+  changeHousingTier,
+  contributeBusinessCapital,
+  purchaseProperty,
+  repayDebt,
+  restockPlayerBusiness,
+  sellCommodity,
+  sellPossession,
+  workCurrentShift,
+} from './economy';
+import {
+  executeTransfer,
+  formatCents,
+  getMarketBuyQuoteCents,
+  getMarketSellQuoteCents,
+  getUpcomingObligationsBreakdown,
+  reconcileWorldEconomy,
+} from './money';
 import type { WorldState } from './types';
 
 function gini(values: number[]): number {
@@ -23,7 +42,7 @@ function gini(values: number[]): number {
   return Number(((2 * weighted) / (sorted.length * sum) - (sorted.length + 1) / sorted.length).toFixed(3));
 }
 
-function makeFreshTempWorld(seed = 19861014): WorldState {
+function makeFreshTempWorld(seed: number): WorldState {
   return createNewWorld(
     {
       firstName: 'Audit',
@@ -42,114 +61,39 @@ function makeFreshTempWorld(seed = 19861014): WorldState {
   );
 }
 
-interface SnapshotMetrics {
+interface SeedCheckpointSnapshot {
+  seed: number;
   intervalDays: number;
   day: number;
   execMs: number;
-  heapMB: number;
   jsonBytes: number;
-  totalMoneySupplyCents: number;
+  openingSupplyCents: number;
+  currentSupplyCents: number;
+  externalInflowsCents: number;
+  externalOutflowsCents: number;
+  reconciliationDiffCents: number;
   playerLiquidCents: number;
   playerDebtsCents: number;
+  activeDebtCount: number;
+  housingTier: string;
+  evictedCount: number;
   npcCashTotalCents: number;
-  avgNpcWealthCents: number;
-  npcWealthMinCents: number;
-  npcWealthMedianCents: number;
-  npcWealthMaxCents: number;
   npcWealthGini: number;
-  familyTreasuryTotalCents: number;
   familyTreasuries: Record<string, number>;
   bizFundsTotalCents: number;
-  bizDailyProfitTotalCents: number;
-  bizLifetimeProfitTotalCents: number;
-  bizFailedCount: number;
-  bizTotalCount: number;
-  propertyOwnerChanges: number;
-  employmentChanges: number;
-  familyMemberChanges: number;
-  leadershipChanges: number;
-  familyRelationChanges: number;
-  npcRelToPlayerChanges: number;
-  neighborhoodDemandChanges: number;
-  neighborhoodInfluenceChanges: number;
+  bizOpenCount: number;
+  bizClosedCount: number;
   marketPrices: Record<string, number>;
-  policeCasesCount: number;
-  arrestsCount: number;
-  prisonPopCount: number;
-  deathsCount: number;
-  newspapersStored: number;
-  ledgerStored: number;
-  debtsCount: number;
-  simLogSamples: string[];
+  marketDaysAtLimit: Record<string, number>;
+  marketStock: Record<string, number>;
+  marketBudgetsCents: Record<string, number>;
 }
 
-function runStressTest() {
-  const world = makeFreshTempWorld(19861014);
-
-  // Record exact Day 1 baselines for diffing
-  const basePropOwners = Object.fromEntries(
-    Object.values(world.properties).map((p) => [p.id, p.ownerId])
-  );
-  const baseNpcJobs = Object.fromEntries(
-    Object.values(world.npcs).map((n) => [n.id, n.occupation])
-  );
-  const baseNpcOrgs = Object.fromEntries(
-    Object.values(world.npcs).map((n) => [n.id, `${n.organizationId}:${n.rank}`])
-  );
-  const baseLeaders = Object.fromEntries(
-    Object.values(world.organizations).map((o) => [
-      o.id,
-      `${o.bossNpcId}|${o.underbossNpcId}|${o.consigliereNpcId}`,
-    ])
-  );
-  const baseOrgRelations = Object.fromEntries(
-    Object.values(world.organizations).map((o) => [o.id, JSON.stringify(o.relations)])
-  );
-  const baseNpcRelToPlayer = Object.fromEntries(
-    Object.values(world.npcs).map((n) => [n.id, JSON.stringify(n.relationshipToPlayer)])
-  );
-  const baseHoodDemand = Object.fromEntries(
-    Object.values(world.neighborhoods).map((h) => [
-      h.id,
-      `${h.commercialDemand}|${h.rentLevelCents}|${h.crimeRate}|${h.unemploymentPct}|${h.population}|${h.controllingOrgId}`,
-    ])
-  );
-  const baseHoodInfluence = Object.fromEntries(
-    Object.values(world.neighborhoods).map((h) => [h.id, JSON.stringify(h.familyInfluence)])
-  );
-  const baseBizCount = Object.keys(world.businesses).length;
-
-  console.log('=== ENTITY COUNTS (DAY 1) ===');
-  const npcs = Object.values(world.npcs);
-  const roleCounts: Record<string, number> = {};
-  const orgCounts: Record<string, number> = {};
-  for (const n of npcs) {
-    roleCounts[n.roleCategory] = (roleCounts[n.roleCategory] ?? 0) + 1;
-    const k = n.organizationId ?? 'unaffiliated';
-    orgCounts[k] = (orgCounts[k] ?? 0) + 1;
-  }
-  console.log(
-    JSON.stringify(
-      {
-        neighborhoods: Object.keys(world.neighborhoods).length,
-        organizations: Object.keys(world.organizations).length,
-        persistentNpcs: npcs.length,
-        roleCounts,
-        orgCounts,
-        properties: Object.keys(world.properties).length,
-        forSaleProperties: Object.values(world.properties).filter((p) => p.forSale).length,
-        businesses: baseBizCount,
-        commodities: Object.keys(world.market).length,
-        totalAbstractHoodPop: Object.values(world.neighborhoods).reduce((s, h) => s + h.population, 0),
-      },
-      null,
-      2
-    )
-  );
-
+function runSeedSweep(seed: number): SeedCheckpointSnapshot[] {
+  const world = makeFreshTempWorld(seed);
   const checkpoints = [0, 1, 7, 30, 90, 365];
   let simulatedDays = 0;
-  const results: SnapshotMetrics[] = [];
+  const snapshots: SeedCheckpointSnapshot[] = [];
 
   for (const targetDays of checkpoints) {
     const deltaDays = targetDays - simulatedDays;
@@ -159,169 +103,261 @@ function runStressTest() {
       simulatedDays = targetDays;
     }
     const execMs = Number((performance.now() - t0).toFixed(2));
-    const heapMB = Number((process.memoryUsage().heapUsed / (1024 * 1024)).toFixed(2));
     const jsonBytes = Buffer.byteLength(JSON.stringify(world), 'utf8');
+    const rec = reconcileWorldEconomy(world);
 
-    const npcList = Object.values(world.npcs);
-    const npcCashArr = npcList.map((n) => n.cashCents).sort((a, b) => a - b);
-    const npcCashTotal = npcCashArr.reduce((a, b) => a + b, 0);
-    const familyTreasuryTotal = Object.values(world.organizations).reduce((s, o) => s + o.treasuryCents, 0);
+    const npcCashArr = Object.values(world.npcs)
+      .map((n) => n.cashCents)
+      .sort((a, b) => a - b);
     const bizList = Object.values(world.businesses);
-    const bizFundsTotal = bizList.reduce((s, b) => s + b.operatingFundsCents, 0);
-    const playerLiquid =
-      world.accounts.player_cash + world.accounts.player_bank + world.accounts.player_business_funds;
 
-    const propertyOwnerChanges = Object.values(world.properties).filter(
-      (p) => p.ownerId !== basePropOwners[p.id]
-    ).length;
-    const employmentChanges = npcList.filter((n) => n.occupation !== baseNpcJobs[n.id]).length;
-    const familyMemberChanges = npcList.filter(
-      (n) => `${n.organizationId}:${n.rank}` !== baseNpcOrgs[n.id]
-    ).length;
-    const leadershipChanges = Object.values(world.organizations).filter(
-      (o) => `${o.bossNpcId}|${o.underbossNpcId}|${o.consigliereNpcId}` !== baseLeaders[o.id]
-    ).length;
-    const familyRelationChanges = Object.values(world.organizations).filter(
-      (o) => JSON.stringify(o.relations) !== baseOrgRelations[o.id]
-    ).length;
-    const npcRelToPlayerChanges = npcList.filter(
-      (n) => JSON.stringify(n.relationshipToPlayer) !== baseNpcRelToPlayer[n.id]
-    ).length;
-    const neighborhoodDemandChanges = Object.values(world.neighborhoods).filter(
-      (h) =>
-        `${h.commercialDemand}|${h.rentLevelCents}|${h.crimeRate}|${h.unemploymentPct}|${h.population}|${h.controllingOrgId}` !==
-        baseHoodDemand[h.id]
-    ).length;
-    const neighborhoodInfluenceChanges = Object.values(world.neighborhoods).filter(
-      (h) => JSON.stringify(h.familyInfluence) !== baseHoodInfluence[h.id]
-    ).length;
-
-    const snap: SnapshotMetrics = {
+    snapshots.push({
+      seed,
       intervalDays: targetDays,
       day: world.day,
       execMs,
-      heapMB,
       jsonBytes,
-      totalMoneySupplyCents: playerLiquid + npcCashTotal + familyTreasuryTotal + bizFundsTotal,
-      playerLiquidCents: playerLiquid,
+      openingSupplyCents: rec.openingTrackedSupplyCents,
+      currentSupplyCents: rec.currentTrackedSupplyCents,
+      externalInflowsCents: rec.externalInflowsCents,
+      externalOutflowsCents: rec.externalOutflowsCents,
+      reconciliationDiffCents: rec.reconciliationDifferenceCents,
+      playerLiquidCents: world.accounts.player_cash + world.accounts.player_bank,
       playerDebtsCents: world.accounts.player_debts,
-      npcCashTotalCents: npcCashTotal,
-      avgNpcWealthCents: Math.round(npcCashTotal / npcList.length),
-      npcWealthMinCents: npcCashArr[0],
-      npcWealthMedianCents: npcCashArr[Math.floor(npcCashArr.length / 2)],
-      npcWealthMaxCents: npcCashArr[npcCashArr.length - 1],
+      activeDebtCount: world.debts.filter((d) => d.status === 'active').length,
+      housingTier: world.player.housingTier ?? 'walkup_apartment',
+      evictedCount: world.player.evictedCount ?? 0,
+      npcCashTotalCents: npcCashArr.reduce((a, b) => a + b, 0),
       npcWealthGini: gini(npcCashArr),
-      familyTreasuryTotalCents: familyTreasuryTotal,
       familyTreasuries: Object.fromEntries(
         Object.values(world.organizations).map((o) => [o.shortName, o.treasuryCents])
       ),
-      bizFundsTotalCents: bizFundsTotal,
-      bizDailyProfitTotalCents: bizList.reduce((s, b) => s + b.lastDailyProfitCents, 0),
-      bizLifetimeProfitTotalCents: bizList.reduce((s, b) => s + b.totalLifetimeProfitCents, 0),
-      bizFailedCount: bizList.filter((b) => !b.isOpen).length,
-      bizTotalCount: bizList.length,
-      propertyOwnerChanges,
-      employmentChanges,
-      familyMemberChanges,
-      leadershipChanges,
-      familyRelationChanges,
-      npcRelToPlayerChanges,
-      neighborhoodDemandChanges,
-      neighborhoodInfluenceChanges,
+      bizFundsTotalCents: bizList.reduce((s, b) => s + b.operatingFundsCents, 0),
+      bizOpenCount: bizList.filter((b) => b.isOpen).length,
+      bizClosedCount: bizList.filter((b) => !b.isOpen).length,
       marketPrices: Object.fromEntries(
         Object.values(world.market).map((m) => [m.id, m.currentPriceCents])
       ),
-      policeCasesCount: world.policeCases.length,
-      arrestsCount: world.policeCases.filter(
-        (c) => c.status === 'arrested_awaiting_trial' || c.status === 'convicted'
-      ).length,
-      prisonPopCount: npcList.filter((n) => n.status === 'imprisoned').length + (world.prison.isImprisoned ? 1 : 0),
-      deathsCount: npcList.filter((n) => n.status === 'deceased').length,
-      newspapersStored: world.newspapers.length,
-      ledgerStored: world.ledger.length,
-      debtsCount: world.debts.length,
-      simLogSamples: world.simulationLog
-        .slice(0, 4)
-        .map((l) => `[D${l.day}] ${l.actor}: ${l.action} (${l.rationale})`),
-    };
-    results.push(snap);
+      marketDaysAtLimit: Object.fromEntries(
+        Object.values(world.market).map((m) => [m.id, m.daysAtPriceLimit ?? 0])
+      ),
+      marketStock: Object.fromEntries(
+        Object.values(world.market).map((m) => [m.id, m.availableSupply])
+      ),
+      marketBudgetsCents: Object.fromEntries(
+        Object.values(world.market).map((m) => [m.id, m.purchasingBudgetCents ?? 0])
+      ),
+    });
   }
 
-  console.log('\n=== LIVING WORLD STRESS TEST RESULTS ===');
-  console.log(JSON.stringify(results, null, 2));
-
-  // Verify NPC age / goal / influence saturation at Day 366
-  console.log('\n=== DAY 366 SATURATION & STATIC CHECKS ===');
-  const sal = world.npcs['npc_romano_broker'];
-  console.log(
-    JSON.stringify(
-      {
-        playerAgeStart: 30,
-        playerAgeDay366: world.player.age,
-        salAgeStart: 39,
-        salAgeDay366: sal.age,
-        salGoalsDay366: sal.goals,
-        salMemoriesDay366: sal.memories.length,
-        hoodInfluencesDay366: Object.fromEntries(
-          Object.values(world.neighborhoods).map((h) => [h.name, h.familyInfluence])
-        ),
-        bizStatusesDay366: Object.values(world.businesses).map((b) => ({
-          name: b.name,
-          isOpen: b.isOpen,
-          funds: formatCents(b.operatingFundsCents),
-          stock: b.inputStock,
-          lifetimeProfit: formatCents(b.totalLifetimeProfitCents),
-        })),
-      },
-      null,
-      2
-    )
-  );
-
-  // Example of NPC changing behavior due to previous experience
-  console.log('\n=== NPC EXPERIENCE-BASED BEHAVIOR CHANGE DEMO ===');
-  const wDemo = makeFreshTempWorld(2026);
-  const demoSal = wDemo.npcs['npc_romano_broker'];
-  const negBefore = startNegotiation(wDemo, {
-    npcId: demoSal.id,
-    kind: 'trade_buy',
-    propertyId: 'prop_west_loop_depot',
-    commodityId: 'untaxed_cigarettes',
-    quantity: 3,
-    basePriceCents: 10000,
-    isUnderground: true,
-    heatImpact: 6,
-  })!;
-  const openingBefore = negBefore.npcDialogue;
-  // Push insulting lowball ($30 on $100 ask)
-  const lowballRes = evaluateNegotiationMove(wDemo, negBefore, 'counter', 3000);
-  const negAfter = startNegotiation(wDemo, {
-    npcId: demoSal.id,
-    kind: 'trade_buy',
-    propertyId: 'prop_west_loop_depot',
-    commodityId: 'untaxed_cigarettes',
-    quantity: 3,
-    basePriceCents: 10000,
-    isUnderground: true,
-    heatImpact: 6,
-  })!;
-  console.log(
-    JSON.stringify(
-      {
-        npc: `${demoSal.firstName} ${demoSal.lastName}`,
-        openingLineBeforeBadDeal: openingBefore,
-        lowballOutcome: lowballRes.outcomeMessage,
-        statusAfterLowball: lowballRes.session.status,
-        failedDealsCountAfter: demoSal.failedDealsCount,
-        resentmentAfter: demoSal.relationshipToPlayer.resentment,
-        respectAfter: demoSal.relationshipToPlayer.respect,
-        recordedMemory: demoSal.memories[0],
-        openingLineOnNextMeet: negAfter.npcDialogue,
-      },
-      null,
-      2
-    )
-  );
+  return snapshots;
 }
 
-runStressTest();
+function runOfflineCatchUpValidation() {
+  const world = makeFreshTempWorld(19861014);
+  // Drain cash so player triggers offline eviction protection
+  executeTransfer(world, {
+    sourceAccount: 'player_cash',
+    destinationAccount: 'external_consumer_sector',
+    amountCents: world.accounts.player_cash,
+    category: 'bills',
+    associatedEntityId: 'offline_test',
+    associatedEntityName: 'Offline Test',
+    description: 'Drain cash for offline eviction test',
+  });
+
+  const summary = processOfflineCatchUp(world, world.lastRealTickEpochMs + 14 * 3600 * 1000);
+  const rec = reconcileWorldEconomy(world);
+  return {
+    elapsedDays: summary?.elapsedDays ?? 0,
+    dayAfter: world.day,
+    housingTierAfterOffline: world.player.housingTier,
+    pendingDecisionsCount: (world.pendingDecisions ?? []).filter((d) => !d.resolved).length,
+    activeDebtCount: world.debts.filter((d) => d.status === 'active').length,
+    totalDebtCents: world.accounts.player_debts,
+    reconciliationDiffCents: rec.reconciliationDifferenceCents,
+  };
+}
+
+function runEarlyGamePlaythroughValidation() {
+  const world = makeFreshTempWorld(19860704);
+  const log: Array<Record<string, unknown>> = [];
+
+  const checkpoint = (step: string, extra: Record<string, unknown> = {}) => {
+    const rec = reconcileWorldEconomy(world);
+    log.push({
+      step,
+      day: world.day,
+      cash: formatCents(world.accounts.player_cash),
+      bank: formatCents(world.accounts.player_bank),
+      bizFunds: formatCents(world.accounts.player_business_funds),
+      debts: formatCents(world.accounts.player_debts),
+      housing: world.player.housingTier,
+      reconciliationDiffCents: rec.reconciliationDifferenceCents,
+      ...extra,
+    });
+    if (rec.reconciliationDifferenceCents !== 0) {
+      throw new Error(`Reconciliation failed at ${step}: ${rec.reconciliationDifferenceCents}c`);
+    }
+  };
+
+  // 1. Fresh start & itemized obligations check
+  const obStart = getUpcomingObligationsBreakdown(world);
+  checkpoint('1. Fresh Civilian Start', {
+    dueTonight: formatCents(obStart.totalCents),
+    items: obStart.items.map((i) => `${i.label}: ${formatCents(i.amountCents)}`),
+  });
+
+  // 2. Work 5 shifts over 5 days and pay nightly bills legitimately
+  let totalWages = 0;
+  for (let d = 0; d < 5; d++) {
+    world.player.fatigue = Math.min(world.player.fatigue, 25);
+    const shift = workCurrentShift(world);
+    if (shift.ok) totalWages += shift.wageCents;
+    advanceSimulationTime(world, 24 * 60);
+  }
+  checkpoint('2. After 5 Days Working Shifts & Paying Bills', {
+    wagesEarned: formatCents(totalWages),
+    shiftsCompleted: world.player.employment?.shiftsCompleted ?? 0,
+  });
+
+  // 3. Demonstrate Spot Market bid/ask spread prevents instant round-trip profit
+  const askOlive = getMarketSellQuoteCents(world, 'olive_oil');
+  const bidOlive = getMarketBuyQuoteCents(world, 'olive_oil');
+  const cashBeforeRoundTrip = world.accounts.player_cash;
+  buyCommodity(world, {
+    commodityId: 'olive_oil',
+    quantity: 1,
+    unitPriceCents: askOlive,
+    sellerId: 'chicago_exchange',
+    sellerName: 'Chicago Spot Market',
+    counterpartyAccountId: 'market:olive_oil',
+    propertyId: 'spot_market',
+  });
+  sellCommodity(world, {
+    commodityId: 'olive_oil',
+    quantity: 1,
+    unitPriceCents: bidOlive,
+    buyerId: 'chicago_exchange',
+    buyerName: 'Chicago Spot Market',
+    counterpartyAccountId: 'market:olive_oil',
+    propertyId: 'spot_market',
+  });
+  const roundTripDelta = world.accounts.player_cash - cashBeforeRoundTrip;
+  checkpoint('3. Spot Market Round-Trip Spread Check', {
+    ask: formatCents(askOlive),
+    bid: formatCents(bidOlive),
+    netDelta: formatCents(roundTripDelta),
+  });
+
+  // 4. Legitimate profitable trade (buy discounted wholesale, sell to higher-bid buyer)
+  const cashBeforeTrade = world.accounts.player_cash;
+  buyCommodity(world, {
+    commodityId: 'produce',
+    quantity: 4,
+    unitPriceCents: 3500,
+    sellerId: 'npc_romano_broker',
+    sellerName: 'Sal Bellomo',
+    counterpartyAccountId: 'npc:npc_romano_broker',
+    propertyId: 'prop_fulton_cold_storage',
+  });
+  sellCommodity(world, {
+    commodityId: 'produce',
+    quantity: 4,
+    unitPriceCents: 5200,
+    buyerId: 'npc_grocer_kowalski',
+    buyerName: 'Helena Kowalski',
+    counterpartyAccountId: 'npc:npc_grocer_kowalski',
+    propertyId: 'prop_halsted_grocer',
+  });
+  checkpoint('4. Legitimate Wholesale-to-Buyer Trade', {
+    tradeProfit: formatCents(world.accounts.player_cash - cashBeforeTrade),
+  });
+
+  // 5. Buy a real possession (Reinforced Steel Storage Lockers — $650)
+  const buyPoss = buyPossession(world, 'pos_basement_lockbox');
+  checkpoint('5. Purchased Storage Lockers Possession', {
+    purchased: buyPoss.ok,
+    possessionsCount: world.player.possessions.length,
+    storageCapacity:
+      world.player.baseStorageCapacity +
+      world.player.possessions.reduce((s, p) => s + p.storageBonusUnits, 0),
+  });
+
+  // 6. Simulate hardship (spend down cash, miss 4 nights of rent -> arrears + notice)
+  executeTransfer(world, {
+    sourceAccount: 'player_cash',
+    destinationAccount: 'external_consumer_sector',
+    amountCents: world.accounts.player_cash,
+    category: 'bills',
+    associatedEntityId: 'hardship_sim',
+    associatedEntityName: 'Medical Emergency',
+    description: 'Simulated hardship outflow',
+  });
+  advanceSimulationTime(world, 4 * 24 * 60);
+  checkpoint('6. Hardship & 4 Days Unpaid Rent', {
+    activeDebtRows: world.debts.filter((d) => d.status === 'active').length,
+    rentStage: world.debts.find((d) => d.obligationType === 'rent_arrears')?.enforcementStage,
+  });
+
+  // 7. Legitimate recovery: sell lockers, downsize to boarding room ($16/day), work shifts, settle debts
+  const sellPoss = sellPossession(world, 'pos_basement_lockbox');
+  changeHousingTier(world, 'boarding_room');
+  for (let d = 0; d < 4; d++) {
+    world.player.fatigue = 10;
+    workCurrentShift(world);
+    advanceSimulationTime(world, 24 * 60);
+  }
+  for (const debt of world.debts.filter((d) => d.status === 'active')) {
+    if (world.accounts.player_cash >= debt.remainingCents) {
+      repayDebt(world, debt.id, debt.remainingCents);
+    }
+  }
+  checkpoint('7. Recovered via Asset Sale + Boarding Room + Shifts', {
+    resaleProceeds: formatCents(sellPoss.saleValueCents ?? 0),
+    activeDebtRows: world.debts.filter((d) => d.status === 'active').length,
+    dailyRent: formatCents(world.player.dailyRentCents),
+  });
+
+  // 8. Acquire & operate business for 5 days (verify rent deduction & separate business funds)
+  executeTransfer(world, {
+    sourceAccount: 'external_labor_market',
+    destinationAccount: 'player_bank',
+    amountCents: 1100000,
+    category: 'employment',
+    associatedEntityId: 'career_savings',
+    associatedEntityName: 'Mid-Game Capital',
+    description: 'Accumulated business acquisition capital',
+  });
+  purchaseProperty(world, 'prop_halsted_grocer');
+  contributeBusinessCapital(world, 'biz_halsted_grocer', 40000, 'player_bank');
+  restockPlayerBusiness(world, 'biz_halsted_grocer', 4, true);
+  advanceSimulationTime(world, 5 * 24 * 60);
+  const biz = world.businesses['biz_halsted_grocer'];
+  checkpoint('8. Operated Halsted Corner Grocer for 5 Days', {
+    bizOpen: biz.isOpen,
+    bizLastRentPaid: formatCents(biz.lastDailyRentPaidCents ?? 0),
+    bizLastProfit: formatCents(biz.lastDailyProfitCents),
+  });
+
+  return log;
+}
+
+function main() {
+  const seeds = [19861014, 19860501, 19861225];
+  const allResults: Record<number, SeedCheckpointSnapshot[]> = {};
+  for (const seed of seeds) {
+    allResults[seed] = runSeedSweep(seed);
+  }
+
+  console.log('=== ALPHA 0.1.3 MULTI-SEED ECONOMIC STRESS TEST ===');
+  console.log(JSON.stringify(allResults, null, 2));
+
+  console.log('\n=== 14-DAY OFFLINE CATCH-UP VALIDATION ===');
+  console.log(JSON.stringify(runOfflineCatchUpValidation(), null, 2));
+
+  console.log('\n=== EXTENDED EARLY-GAME PLAYTHROUGH VALIDATION ===');
+  console.log(JSON.stringify(runEarlyGamePlaythroughValidation(), null, 2));
+}
+
+main();

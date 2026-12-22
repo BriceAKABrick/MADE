@@ -1,14 +1,16 @@
-# MADE — Architecture Overview
+# MADE — Architecture Overview (`Alpha 0.1.3`)
 
 ## Module Separation
-- `src/core/types.ts` — Strongly typed persistent world state, integer-cent financial accounts, directional relationships, NPCs, businesses, justice cases, and prison records.
-- `src/core/config.ts` — Centralized balancing configuration (backgrounds, commodities, elasticities, business parameters, promotion thresholds, time scales).
+- `src/core/types.ts` — Strongly typed persistent world state (`Save Schema v3`), integer-cent financial accounts, `FinancialAccountId` namespace, consolidated debt/arrears & collateral types, `PendingDecision`, directional relationships, NPCs, businesses, justice cases, and prison records.
+- `src/core/config.ts` — Centralized balancing configuration (backgrounds, housing tiers, commodities with replenishment/budgets/spreads, business parameters, possessions catalog, promotion thresholds, time scales).
 - `src/core/rng.ts` — Deterministic `Mulberry32` seeded PRNG for reproducible world generation and automated simulation tests.
-- `src/core/money.ts` — Integer-cent accounting, balanced double-entry ledger recorder, storage capacity enforcement, and pre-purchase financial forecasting.
-- `src/core/worldGen.ts` — Deterministic 1986 Chicago world generator (12 neighborhoods, 5 criminal families, 32+ NPCs, interactive properties, businesses, markets, inaugural newspaper).
-- `src/core/economy.ts` — Dynamic supply/demand market pricing, commodity trades, employment shifts, diminishing-returns skills, bank transfers, debt repayment, kick-up tribute, and daily business P&L.
-- `src/core/npcEngine.ts` — Utility-based NPC decision engine, hierarchy access rules, episodic memory recording, descriptive relationship labels, and reusable negotiation evaluator.
-- `src/core/simulation.ts` — Authoritative game clock, chronological daily/weekly scheduler (preventing duplicate billing), offline catch-up processor, police/court progression, playable prison routines, and newspaper generator.
-- `src/core/persistence.ts` — Atomic local persistence with backup recovery, JSON snapshot export/import, and honest Local Development Profile reporting.
-- `src/core/simulation.test.ts` — Automated `node:test` deterministic simulation & 30-day economic stability test suite.
+- `src/core/money.ts` — Central Financial Transaction Engine (`executeTransfer`), `txId` idempotency guard (`processedTxIds`), exact world-wide accounting reconciliation (`reconcileWorldEconomy`), arrears consolidation (`recordOrConsolidateArrears`), unified itemized obligations (`getUpcomingObligationsBreakdown`), storage capacity enforcement, and pre-purchase financial forecasting.
+- `src/core/worldGen.ts` — Deterministic 1986 Chicago world generator (12 neighborhoods, 5 criminal families, persistent NPCs, interactive properties with versioned offers, businesses, finite-stock/budget markets, opening reconciliation baseline, inaugural newspaper).
+- `src/core/economy.ts` — Calibrated dynamic supply/demand pricing, Bid/Ask quote engine, Trade Previews, finite-stock/budget commodity trades with handling time & stale-offer guards, employment shifts, diminishing-returns skills, bank transfers, business capital separation/contributions/withdrawals, daily business P&L & real rent deduction, debt repayment, possession purchase/resale, housing lease changes, and kick-up tribute.
+- `src/core/contracts.ts` — Grounded neighborhood contracts (`deliver_commodity`, `collect_marker`, `audit_books`) linked to real inventory, promises, integer-cent payouts, and broken-promise penalties.
+- `src/core/npcEngine.ts` — Utility-based NPC decision engine (zero arbitrary money creation, active treasuries across all 5 families), hierarchy access rules, episodic memory recording, descriptive relationship labels, and reusable negotiation evaluator.
+- `src/core/simulation.ts` — Authoritative game clock, chronological daily/weekly scheduler (single-billing guards), staged landlord eviction, secured collateral repossession, persistent business insolvency closures, offline catch-up processor with `PendingDecision` eviction hold, police/court progression, playable prison routines, persistent succession, and newspaper generator.
+- `src/core/persistence.ts` — Atomic local persistence with backup recovery, JSON snapshot export/import, and non-destructive `v1/v2 -> v3` save migration (`migrateWorldState`).
+- `src/core/simulation.test.ts` — 40 deterministic `node:test` suites verifying regression behavior, central transaction reconciliation, market/business/debt mechanics, migration, and zero production cheats.
+- `src/core/auditStressTest.ts` — Multi-seed (`19861014`, `19860501`, `19861225`) 1–365 day stress harness, 14-day offline catch-up validator, and 8-stage early-game playthrough validator.
 - `src/components/` — Presentation layer strictly decoupled from simulation math (`TitleScreen`, `CharacterCreation`, `TopHeader`, `BottomNav`, `CityMapScreen`, `LedgerScreen`, `PeopleScreen`, `LifeScreen`, `PrisonScreen`, `Modals`, `VintageArt`).

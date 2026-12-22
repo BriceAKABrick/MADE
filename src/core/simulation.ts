@@ -3,14 +3,23 @@
  * Playable Prison World, Newspaper Generator, and Character Legacy.
  */
 
-import { BACKGROUNDS, GAME_CONFIG } from './config';
+import { BACKGROUNDS, GAME_CONFIG, HOUSING_TIERS } from './config';
 import { processExpiredContractsAndPromises } from './contracts';
 import {
   awardSkillExperience,
   processDailyBusinesses,
   updateMarketPrices,
 } from './economy';
-import { ensureIntCents, formatCents, getPlayerNetWorthCents, recordTransaction } from './money';
+import {
+  computeTrackedWorldSupplyCents,
+  ensureIntCents,
+  executeTransfer,
+  formatCents,
+  getPlayerNetWorthCents,
+  getUpcomingObligationsBreakdown,
+  reconcilePlayerDebtAccount,
+  recordOrConsolidateArrears,
+} from './money';
 import { addNPCMemory, runAutonomousNPCDecisions } from './npcEngine';
 import { SeededRNG } from './rng';
 import type {
@@ -215,16 +224,16 @@ export function retainDefenseAttorney(
     return { ok: false, message: 'Selected contact is not a licensed attorney.' };
   }
   const retainer = lawyer.id === 'npc_lawyer_goldstein' ? 45000 : 22000;
-  const tx = recordTransaction(state, {
+  const tx = executeTransfer(state, {
     sourceAccount: 'player_cash',
-    destinationAccount: 'system_tax_and_fees',
+    destinationAccount: `npc:${lawyer.id}`,
     amountCents: retainer,
     category: 'legal_fee',
     associatedEntityId: lawyer.id,
     associatedEntityName: `${lawyer.firstName} ${lawyer.lastName}, Esq.`,
     description: `Legal defense retainer paid to ${lawyer.firstName} ${lawyer.lastName}`,
   });
-  if (!tx.ok) return { ok: false, message: tx.error ?? 'Insufficient cash for retainer.' };
+  if (!tx.ok) return { ok: false, message: tx.reason ?? 'Insufficient cash for retainer.' };
 
   state.player.activeAttorneyNpcId = lawyer.id;
   lawyer.knownByPlayer = true;
@@ -263,24 +272,26 @@ export function postBail(
   const fromBank = bail - fromCash;
 
   if (fromCash > 0) {
-    recordTransaction(state, {
+    executeTransfer(state, {
       sourceAccount: 'player_cash',
-      destinationAccount: 'system_tax_and_fees',
+      destinationAccount: 'external_municipal_court',
       amountCents: fromCash,
       category: 'bail_bond',
       associatedEntityId: pc.id,
       associatedEntityName: 'Cook County Clerk of Court',
+      contractOrEventId: pc.caseNumber,
       description: `Bail bond posted on ${pc.caseNumber} (cash)`,
     });
   }
   if (fromBank > 0) {
-    recordTransaction(state, {
+    executeTransfer(state, {
       sourceAccount: 'player_bank',
-      destinationAccount: 'system_tax_and_fees',
+      destinationAccount: 'external_municipal_court',
       amountCents: fromBank,
       category: 'bail_bond',
       associatedEntityId: pc.id,
       associatedEntityName: 'Cook County Clerk of Court',
+      contractOrEventId: pc.caseNumber,
       description: `Bail bond posted on ${pc.caseNumber} (bank)`,
     });
   }
@@ -487,8 +498,8 @@ export function performPrisonRoutine(
 function releaseFromPrison(state: WorldState, reason: string): void {
   const remainingCommissary = state.prison.commissaryCents;
   if (remainingCommissary > 0) {
-    recordTransaction(state, {
-      sourceAccount: 'system_economy',
+    executeTransfer(state, {
+      sourceAccount: 'external_labor_market',
       destinationAccount: 'player_cash',
       amountCents: remainingCommissary,
       category: 'prison_wage',
@@ -524,7 +535,8 @@ function releaseFromPrison(state: WorldState, reason: string): void {
  */
 function runSingleDayTick(
   state: WorldState,
-  rng: SeededRNG
+  rng: SeededRNG,
+  options?: { isOfflineCatchUp?: boolean }
 ): {
   businessProfitCents: number;
   payrollCents: number;
@@ -542,13 +554,19 @@ function runSingleDayTick(
   // 2. Process all owned & NPC businesses
   const bizRes = processDailyBusinesses(state, rng);
 
-  // 3. Process player daily apartment rent + living upkeep (deducted once per day)
+  // 3. Process player daily housing rent + living + upkeep using the SINGLE AUTHORITATIVE forecast
   let rentPaid = 0;
   if (!state.prison.isImprisoned) {
-    const upkeep = state.player.possessions.reduce((s, p) => s + p.dailyUpkeepCents, 0);
-    const totalDue = ensureIntCents(
-      state.player.dailyRentCents + GAME_CONFIG.dailyLivingExpenseCents + upkeep
-    );
+    const breakdown = getUpcomingObligationsBreakdown(state);
+    const rentDue = breakdown.rentCents;
+    const livingAndUpkeepDue = breakdown.livingCents + breakdown.upkeepCents;
+    const totalDue = breakdown.nightlyTotalCents;
+
+    const tierCfg = HOUSING_TIERS[state.player.housingTier ?? 'walkup_apartment'];
+    if (tierCfg && tierCfg.dailyStressDelta !== 0) {
+      state.player.stress = clamp(state.player.stress + tierCfg.dailyStressDelta, 0, 100);
+    }
+
     const paySource =
       state.accounts.player_cash >= totalDue
         ? 'player_cash'
@@ -556,60 +574,204 @@ function runSingleDayTick(
           ? 'player_bank'
           : null;
 
-    if (paySource) {
-      recordTransaction(state, {
-        sourceAccount: paySource,
-        destinationAccount: 'system_landlord',
-        amountCents: totalDue,
-        category: 'rent',
-        associatedEntityId: state.player.residencePropertyId,
-        associatedEntityName: 'Kowalczyk Realty & Living Costs',
-        description: `Daily apartment rent (${formatCents(state.player.dailyRentCents)}) & Chicago upkeep`,
-      });
+    if (paySource && totalDue > 0) {
+      if (rentDue > 0) {
+        executeTransfer(state, {
+          sourceAccount: paySource,
+          destinationAccount: 'external_landlords',
+          amountCents: rentDue,
+          category: 'rent',
+          associatedEntityId: state.player.residencePropertyId,
+          associatedEntityName: 'Kowalczyk Realty',
+          description: `Daily housing rent (${formatCents(rentDue)})`,
+        });
+      }
+      if (livingAndUpkeepDue > 0) {
+        executeTransfer(state, {
+          sourceAccount: paySource,
+          destinationAccount: 'external_consumer_sector',
+          amountCents: livingAndUpkeepDue,
+          category: 'bills',
+          associatedEntityId: 'chicago_living',
+          associatedEntityName: 'Chicago Living & Upkeep',
+          description: `Daily living expenses (${formatCents(breakdown.livingCents)})${
+            breakdown.upkeepCents > 0 ? ` & upkeep (${formatCents(breakdown.upkeepCents)})` : ''
+          }`,
+        });
+      }
       rentPaid = totalDue;
       state.player.missedRentDays = 0;
-    } else {
-      // Missed rent -> real arrears debt & stress!
+    } else if (totalDue > 0) {
+      // Missed nightly obligations -> CONSOLIDATED arrears records (zero daily debt spam!)
       state.player.missedRentDays += 1;
-      state.player.stress = clamp(state.player.stress + 12, 0, 100);
-      state.debts.push({
-        id: `debt_rent_${state.day}`,
-        creditorId: 'system_landlord',
-        creditorName: 'Kowalczyk Realty',
-        debtorId: 'player',
-        debtorName: `${state.player.firstName} ${state.player.lastName}`,
-        principalCents: totalDue,
-        remainingCents: totalDue,
-        interestBpsWeekly: 500,
-        dueDay: state.day + 4,
-        reason: `Unpaid daily rent & living arrears (Day ${state.day})`,
-        missedPayments: 1,
-        status: 'active',
-      });
-      state.accounts.player_debts = ensureIntCents(state.accounts.player_debts + totalDue);
-      state.notifications.unshift({
-        id: `notif_missed_rent_${state.day}`,
-        day: state.day,
-        timeLabel: '12:00 AM',
-        sender: 'Kowalczyk Realty',
-        subject: 'OVERDUE RENT NOTICE',
-        body: `Could not collect ${formatCents(totalDue)} for daily rent and upkeep. Added to your unpaid debts ledger.`,
-        category: 'financial',
-        read: false,
-        urgent: true,
-      });
+      state.player.stress = clamp(state.player.stress + 8, 0, 100);
+
+      let rentArrears = null;
+      if (rentDue > 0) {
+        rentArrears = recordOrConsolidateArrears(state, {
+          debtorId: 'player',
+          debtorName: `${state.player.firstName} ${state.player.lastName}`,
+          creditorId: 'external_landlords',
+          creditorName: 'Kowalczyk Realty',
+          obligationType: 'rent_arrears',
+          contractOrLeaseId: `lease_${state.player.residencePropertyId}`,
+          amountCents: rentDue,
+          interestBpsWeekly: 400,
+          dueDay: state.day + 4,
+          reason: `Consolidated residential rent arrears (${state.player.missedRentDays} missed days)`,
+          termsSummary: 'Unsecured residential lease arrears (4%/wk)',
+        });
+      }
+      if (livingAndUpkeepDue > 0) {
+        recordOrConsolidateArrears(state, {
+          debtorId: 'player',
+          debtorName: `${state.player.firstName} ${state.player.lastName}`,
+          creditorId: 'external_consumer_sector',
+          creditorName: 'Neighborhood Utilities & Tab',
+          obligationType: 'living_arrears',
+          contractOrLeaseId: 'living_tab_player',
+          amountCents: livingAndUpkeepDue,
+          interestBpsWeekly: 300,
+          dueDay: state.day + 5,
+          reason: `Consolidated unpaid living & upkeep tab`,
+          termsSummary: 'Unsecured local merchant & utility arrears (3%/wk)',
+        });
+      }
+
+      // Staged landlord eviction progression (configurable in GAME_CONFIG.evictionSchedule)
+      const sched = GAME_CONFIG.evictionSchedule;
+      const missed = state.player.missedRentDays;
+      if (!state.pendingDecisions) state.pendingDecisions = [];
+
+      if (rentArrears) {
+        if (missed === sched.reminderDays) {
+          rentArrears.enforcementStage = 'reminder';
+          state.notifications.unshift({
+            id: `notif_rent_reminder_${state.day}`,
+            day: state.day,
+            timeLabel: '8:30 AM',
+            sender: 'Kowalczyk Realty',
+            subject: 'Rent Reminder — Account Past Due',
+            body: `Your residential rent balance is ${formatCents(rentArrears.remainingCents)}. Please settle promptly to avoid formal notice.`,
+            category: 'financial',
+            read: false,
+            urgent: false,
+          });
+        } else if (missed === sched.formalNoticeDays) {
+          rentArrears.enforcementStage = 'formal_notice';
+          state.player.publicReputation = Math.max(0, state.player.publicReputation - 3);
+          state.notifications.unshift({
+            id: `notif_rent_formal_${state.day}`,
+            day: state.day,
+            timeLabel: '9:00 AM',
+            sender: 'Kowalczyk Realty',
+            subject: 'FORMAL NOTICE TO CURE RENT ARREARS',
+            body: `You are ${missed} days behind (${formatCents(rentArrears.remainingCents)} owed). Pay down arrears or move to lower-cost housing before lease termination.`,
+            category: 'financial',
+            read: false,
+            urgent: true,
+          });
+        } else if (missed === sched.paymentDemandDays) {
+          rentArrears.enforcementStage = 'payment_demand';
+          state.player.publicReputation = Math.max(0, state.player.publicReputation - 4);
+          state.notifications.unshift({
+            id: `notif_rent_demand_${state.day}`,
+            day: state.day,
+            timeLabel: '9:30 AM',
+            sender: 'Kowalczyk Realty',
+            subject: 'FINAL PAYMENT DEMAND BEFORE LEASE REVIEW',
+            body: `Final demand for ${formatCents(rentArrears.remainingCents)}. Failure to cure within 4 days will trigger lease termination and relocation.`,
+            category: 'financial',
+            read: false,
+            urgent: true,
+          });
+        } else if (missed === sched.negotiationWindowDays) {
+          rentArrears.enforcementStage = 'negotiation_window';
+          if (
+            !state.pendingDecisions.some(
+              (pd) => pd.category === 'housing_eviction' && !pd.resolved
+            )
+          ) {
+            state.pendingDecisions.unshift({
+              id: `dec_eviction_${state.day}`,
+              dayCreated: state.day,
+              deadlineDay: state.day + Math.max(1, sched.evictionDays - sched.negotiationWindowDays),
+              category: 'housing_eviction',
+              title: 'Lease Termination Notice — Action Required',
+              summary: `Kowalczyk Realty demands payment on ${formatCents(rentArrears.remainingCents)} rent arrears. Settle debt, sell possessions for cash, or downsize to South Branch Boarding Room ($16/day) before eviction.`,
+              relatedEntityId: rentArrears.id,
+              resolved: false,
+            });
+          }
+          state.notifications.unshift({
+            id: `notif_rent_window_${state.day}`,
+            day: state.day,
+            timeLabel: '10:00 AM',
+            sender: 'Kowalczyk Realty',
+            subject: '48-HOUR EVICTION & NEGOTIATION WINDOW',
+            body: `You have 48 hours to settle ${formatCents(rentArrears.remainingCents)}, liquidate possessions, or voluntarily downsize to the South Branch Boarding Room before eviction.`,
+            category: 'financial',
+            read: false,
+            urgent: true,
+          });
+        } else if (
+          missed >= sched.evictionDays &&
+          !options?.isOfflineCatchUp &&
+          (state.player.housingTier ?? 'walkup_apartment') !== 'boarding_room'
+        ) {
+          // Execute real staged lease termination & eviction (unpaid debt preserved; unrelated assets untouched)
+          rentArrears.enforcementStage = 'terminated';
+          rentArrears.status = 'defaulted';
+          state.player.evictedCount = (state.player.evictedCount ?? 0) + 1;
+          state.player.housingTier = 'boarding_room';
+          const boarding = HOUSING_TIERS.boarding_room;
+          state.player.dailyRentCents = boarding.fixedDailyRentCents ?? GAME_CONFIG.boardingRoomDailyRentCents;
+          state.player.baseStorageCapacity = boarding.storageCapacity;
+          state.player.publicReputation = Math.max(0, state.player.publicReputation - 8);
+          state.player.stress = clamp(state.player.stress + 15, 0, 100);
+
+          const resProp = state.properties[state.player.residencePropertyId];
+          if (resProp) {
+            resProp.occupancyPct = 0;
+            resProp.name = boarding.name;
+            resProp.dailyRentCents = state.player.dailyRentCents;
+            resProp.description = `${boarding.description} (Relocated following lease termination.)`;
+          }
+
+          for (const pd of state.pendingDecisions) {
+            if (pd.category === 'housing_eviction') pd.resolved = true;
+          }
+
+          state.player.milestones.unshift({
+            day: state.day,
+            title: 'Evicted — Lease Terminated',
+            detail: `Removed from walk-up after ${missed} unpaid days (${formatCents(rentArrears.remainingCents)} arrears retained). Relocated to South Branch Boarding Room ($16/day).`,
+          });
+          state.notifications.unshift({
+            id: `notif_evicted_${state.day}`,
+            day: state.day,
+            timeLabel: '12:00 PM',
+            sender: 'Kowalczyk Realty',
+            subject: 'LEASE TERMINATED — EVICTION EXECUTED',
+            body: `Your apartment lease has been terminated for ${missed} days of non-payment. You have been relocated to the South Branch Boarding Room ($16/day, 6 storage units). Your ${formatCents(rentArrears.remainingCents)} arrears remain owed.`,
+            category: 'financial',
+            read: false,
+            urgent: true,
+          });
+        }
+      }
     }
   }
 
-  // 4. Bank interest (integer cents)
+  // 4. Bank interest (integer cents from explicit external_bank_interest sector)
   if (state.accounts.player_bank >= 10000) {
     const interest = Math.floor((state.accounts.player_bank * GAME_CONFIG.bankDailyInterestBps) / 10000);
     if (interest > 0) {
-      recordTransaction(state, {
-        sourceAccount: 'system_economy',
+      executeTransfer(state, {
+        sourceAccount: 'external_bank_interest',
         destinationAccount: 'player_bank',
         amountCents: interest,
-        category: 'bills',
+        category: 'bank_transfer',
         associatedEntityId: 'bank_first_chicago',
         associatedEntityName: 'First Continental Bank',
         description: 'Daily bank deposit interest',
@@ -617,14 +779,13 @@ function runSingleDayTick(
     }
   }
 
-  // 5. Weekly check (every 7th day): Debt interest + Family Kick-Up evaluation
+  // 5. Weekly check (every 7th day): Debt interest + Secured collateral enforcement + Kick-Up
   const currentWeek = Math.floor((state.day - 1) / 7) + 1;
   if (currentWeek > state.scheduled.lastWeeklyTickWeek) {
     state.scheduled.lastWeeklyTickWeek = currentWeek;
 
-    // Accrue weekly interest on overdue debts & creditor memory consequences
     for (const debt of state.debts) {
-      if (debt.status !== 'active') continue;
+      if (debt.status === 'paid') continue;
       if (state.day > debt.dueDay) {
         debt.missedPayments += 1;
         const interest = Math.max(
@@ -632,7 +793,38 @@ function runSingleDayTick(
           Math.round((debt.remainingCents * debt.interestBpsWeekly) / 10000)
         );
         debt.remainingCents = ensureIntCents(debt.remainingCents + interest);
-        state.accounts.player_debts = ensureIntCents(state.accounts.player_debts + interest);
+        debt.accruedChargesCents = ensureIntCents((debt.accruedChargesCents ?? 0) + interest);
+
+        // Secured debt collateral repossession ONLY on explicitly pledged collateralAssetId
+        if (
+          debt.obligationType === 'secured_loan' &&
+          debt.collateralAssetId &&
+          debt.missedPayments >= 3 &&
+          debt.status !== 'defaulted'
+        ) {
+          debt.status = 'defaulted';
+          debt.enforcementStage = 'defaulted';
+          const pIdx = state.player.possessions.findIndex((p) => p.id === debt.collateralAssetId);
+          if (pIdx !== -1) {
+            const seized = state.player.possessions.splice(pIdx, 1)[0];
+            const creditValue = Math.round(seized.purchaseValueCents * 0.65);
+            debt.remainingCents = Math.max(0, ensureIntCents(debt.remainingCents - creditValue));
+            debt.paymentsReceivedCents = ensureIntCents((debt.paymentsReceivedCents ?? 0) + creditValue);
+            if (debt.remainingCents <= 0) debt.status = 'paid';
+            state.notifications.unshift({
+              id: `notif_repo_${debt.id}_${state.day}`,
+              day: state.day,
+              timeLabel: '11:00 AM',
+              sender: debt.creditorName,
+              subject: `COLLATERAL REPOSSESSED — ${seized.name}`,
+              body: `Following default on secured note ${debt.contractOrLeaseId ?? debt.id}, pledged collateral ${seized.name} was repossessed and credited ${formatCents(creditValue)} against your balance.`,
+              category: 'financial',
+              read: false,
+              urgent: true,
+            });
+          }
+        }
+
         const creditor = state.npcs[debt.creditorId];
         if (creditor) {
           creditor.relationshipToPlayer.trust = clamp(creditor.relationshipToPlayer.trust - 12, -100, 100);
@@ -651,6 +843,7 @@ function runSingleDayTick(
         }
       }
     }
+    reconcilePlayerDebtAccount(state);
 
     // Evaluate weekly family kick-up obligation
     if (state.player.organizationId && state.player.weeklyKickUpCents > 0) {
@@ -734,7 +927,8 @@ function runSingleDayTick(
  */
 export function advanceSimulationTime(
   state: WorldState,
-  deltaGameMinutes: number
+  deltaGameMinutes: number,
+  options?: { isOfflineCatchUp?: boolean }
 ): {
   daysCrossed: number;
   businessProfitCents: number;
@@ -754,7 +948,6 @@ export function advanceSimulationTime(
   let totalFamilyDev = 0;
   let daysCrossed = 0;
 
-  // Step in safe increments up to next midnight so daily scheduled ticks fire chronologically
   let remaining = safeMinutes;
   while (remaining > 0) {
     const minutesUntilMidnight = (24 - state.hour) * 60 - state.minute;
@@ -773,7 +966,7 @@ export function advanceSimulationTime(
       daysCrossed += dayRoll;
       if (state.scheduled.lastDailyTickDay < state.day) {
         state.scheduled.lastDailyTickDay = state.day;
-        const res = runSingleDayTick(state, rng);
+        const res = runSingleDayTick(state, rng, options);
         totalBizProfit += res.businessProfitCents;
         totalPayroll += res.payrollCents;
         totalRent += res.rentCents;
@@ -862,11 +1055,14 @@ export function processOfflineCatchUp(
   if (clampedGameMinutes < 60) return null;
 
   const unreadBefore = state.notifications.filter((n) => !n.read).length;
-  const res = advanceSimulationTime(state, clampedGameMinutes);
+  const res = advanceSimulationTime(state, clampedGameMinutes, { isOfflineCatchUp: true });
   const unreadAfter = state.notifications.filter((n) => !n.read).length;
 
   const elapsedDays = Math.floor(clampedGameMinutes / 1440);
   const elapsedHours = Math.floor((clampedGameMinutes % 1440) / 60);
+  const unresolvedDecisions = (state.pendingDecisions ?? []).filter((pd) => !pd.resolved).length;
+  const warrants = state.policeCases.filter((c) => c.status === 'warrant_issued').length;
+  const upcoming = getUpcomingObligationsBreakdown(state);
 
   const summary: OfflineReturnSummary = {
     elapsedDays,
@@ -876,9 +1072,12 @@ export function processOfflineCatchUp(
     rentCents: res.rentCents,
     newMessagesCount: Math.max(0, unreadAfter - unreadBefore),
     familyDevelopments: res.familyDevelopments,
-    pendingDecisions: state.policeCases.filter((c) => c.status === 'warrant_issued').length,
+    pendingDecisions: warrants + unresolvedDecisions,
     highlights: [
       `Chicago moved forward to ${formatChicagoDate(state.day)}.`,
+      `Upcoming obligations: ${formatCents(upcoming.totalCents)} (Rent ${formatCents(upcoming.rentCents)} + Living ${formatCents(upcoming.livingCents)}${
+        upcoming.upkeepCents > 0 ? ` + Upkeep ${formatCents(upcoming.upkeepCents)}` : ''
+      }).`,
       res.businessProfitCents !== 0
         ? `Owned businesses generated net ${formatCents(res.businessProfitCents)}.`
         : 'Markets and neighborhood demand continued shifting.',
@@ -989,9 +1188,11 @@ export function continueNewCharacterInExistingWorld(
   // Reposition rented walk-up apartment to the newcomer's district
   const apt = state.properties['prop_player_apartment'];
   if (apt) {
+    apt.name = HOUSING_TIERS.walkup_apartment.name;
     apt.neighborhoodId = input.homeNeighborhoodId;
     apt.address = `Apt 3B · ${homeHood?.name ?? 'West Loop'}`;
     apt.dailyRentCents = dailyRent;
+    apt.occupancyPct = 100;
   }
 
   const startingJobProp = bg.startingJobPropertyId ? state.properties[bg.startingJobPropertyId] : null;
@@ -1024,6 +1225,8 @@ export function continueNewCharacterInExistingWorld(
     weaknessTrait: input.weaknessTrait,
     homeNeighborhoodId: input.homeNeighborhoodId,
     residencePropertyId: 'prop_player_apartment',
+    housingTier: 'walkup_apartment',
+    evictedCount: 0,
     currentNeighborhoodId: input.homeNeighborhoodId,
     organizationId: null,
     rank: 'Civilian',
@@ -1068,16 +1271,26 @@ export function continueNewCharacterInExistingWorld(
       ? [
           {
             id: `debt_succ_${state.day}`,
-            creditorId: input.backgroundId === 'family_connection' ? 'npc_romano_broker' : 'system_supplier',
+            creditorId: input.backgroundId === 'family_connection' ? 'npc_romano_broker' : 'external_wholesale_producers',
             creditorName: bg.startingDebtCreditor ?? 'Neighborhood Creditor',
             debtorId: 'player',
             debtorName: `${state.player.firstName} ${state.player.lastName}`,
+            obligationType: 'personal_loan',
+            contractOrLeaseId: `loan_succ_${state.day}`,
             principalCents: bg.startingDebtCents,
+            accruedChargesCents: 0,
+            paymentsReceivedCents: 0,
             remainingCents: bg.startingDebtCents,
             interestBpsWeekly: 800,
+            originalDueDay: state.day + 7,
+            mostRecentDueDay: state.day + 7,
             dueDay: state.day + 7,
+            nextReviewDay: state.day + 7,
             reason: 'Starting personal note',
+            termsSummary: 'Unsecured personal starting note (8%/wk)',
+            collateralAssetId: null,
             missedPayments: 0,
+            enforcementStage: 'current',
             status: 'active',
           },
         ]
@@ -1085,20 +1298,36 @@ export function continueNewCharacterInExistingWorld(
   state.promises = [];
   state.contracts = [];
   state.policeCases = [];
+  state.pendingDecisions = [];
   state.prison.isImprisoned = false;
   state.prison.caseId = null;
 
+  // Re-baseline economic reconciliation cleanly after estate reset & successor arrival
+  const freshSupply = computeTrackedWorldSupplyCents(state);
+  state.economicFlowStats = {
+    openingTrackedSupplyCents: freshSupply.totalCents,
+    externalInflowsCents: 0,
+    externalOutflowsCents: 0,
+    inflowsBySector: {},
+    outflowsBySector: {},
+    totalTransactionsCount: 1,
+    rejectedTransactionsCount: 0,
+    processedTxIds: [`tx_succ_${state.day}`],
+  };
+
   state.ledger.unshift({
     id: `tx_succ_${state.day}_${state.ledger.length + 1}`,
+    txId: `tx_succ_${state.day}`,
     timestampMinutes: state.totalMinutesElapsed,
     day: state.day,
-    sourceAccount: 'system_economy',
+    sourceAccount: 'external_labor_market',
     destinationAccount: 'player_cash',
     amountCents: startingCash,
     category: 'initial_capital',
     associatedEntityId: state.player.id,
     associatedEntityName: `${state.player.firstName} ${state.player.lastName}`,
     description: `New life opening cash (${bg.title}) in ongoing Chicago`,
+    status: 'completed',
     playerCashAfterCents: startingCash,
     playerBankAfterCents: 0,
   });

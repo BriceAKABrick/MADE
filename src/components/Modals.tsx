@@ -2,12 +2,17 @@
  * Vintage Modals:
  * 1. THE CHICAGO RECORD (Black-and-white broadsheet newspaper + archive)
  * 2. Envelope Inbox & "WHILE YOU WERE AWAY" Offline Return Summary
- * 3. Settings, Local Profile Status, Save Export/Import & Alpha Inspector
+ * 3. Settings, Local Profile Status & Save Export/Import (Zero developer cheats)
  */
 
 import React, { useState } from 'react';
 import { Download, Save, Trash2, Upload, Volume2, VolumeX, X } from 'lucide-react';
-import { formatCents, formatSignedCents } from '../core/money';
+import { GAME_CONFIG } from '../core/config';
+import {
+  formatCents,
+  formatSignedCents,
+  getUpcomingObligations,
+} from '../core/money';
 import { exportWorldJson, getSaveStatus } from '../core/persistence';
 import type { WorldState } from '../core/types';
 
@@ -133,6 +138,8 @@ export function InboxModal({
   onClose: () => void;
 }) {
   const ret = world.pendingReturnSummary;
+  const tonightObligations = getUpcomingObligations(world);
+  const openDecisions = (world.pendingDecisions ?? []).filter((d) => !d.resolved);
 
   return (
     <div
@@ -180,15 +187,25 @@ export function InboxModal({
                 {ret.elapsedDays} day(s), {ret.elapsedHours} hour(s) elapsed in Chicago.
               </p>
               <div className="grid grid-cols-2 gap-1.5 font-typewriter text-xs border-y border-[#B99254]/30 py-2">
-                <span>Business profit:</span>
+                <span>Business net result:</span>
                 <span className="text-right tabular-nums">{formatSignedCents(ret.businessProfitCents)}</span>
-                <span>Payroll:</span>
+                <span>Business payroll paid:</span>
                 <span className="text-right tabular-nums">-{formatCents(ret.payrollCents)}</span>
-                <span>Rent & upkeep:</span>
+                <span>Rent, living & upkeep paid:</span>
                 <span className="text-right tabular-nums">-{formatCents(ret.rentCents)}</span>
                 <span>Family developments:</span>
                 <span className="text-right tabular-nums">{ret.familyDevelopments}</span>
+                <span className="text-[#D2B47A]">Due tonight ({tonightObligations.label}):</span>
+                <span className="text-right tabular-nums text-[#D2B47A]">
+                  -{formatCents(tonightObligations.totalCents)}
+                </span>
               </div>
+              {openDecisions.length > 0 && (
+                <div className="text-[11px] font-typewriter text-[#F2E3C5] bg-[#651D20]/60 border border-[#D2B47A]/40 p-2.5">
+                  <strong>Action Held Pending Your Return:</strong> {openDecisions[0].title} —{' '}
+                  {openDecisions[0].summary}
+                </div>
+              )}
             </div>
           )}
 
@@ -235,7 +252,7 @@ export function InboxModal({
 }
 
 /* ============================================================================
- * 3. SETTINGS, LOCAL PROFILE, SAVE MANAGEMENT & ALPHA INSPECTOR MODAL
+ * 3. SETTINGS, LOCAL PROFILE & SAVE MANAGEMENT MODAL (PRODUCTION — NO CHEATS)
  * ========================================================================== */
 export function SettingsModal({
   world,
@@ -245,9 +262,6 @@ export function SettingsModal({
   onImportSave,
   onResetToTitle,
   onClearSave,
-  onDebugAdvanceDays,
-  onDebugAddCash,
-  onDebugTriggerPrison,
   onClose,
 }: {
   world: WorldState | null;
@@ -257,12 +271,8 @@ export function SettingsModal({
   onImportSave: (json: string) => void;
   onResetToTitle: () => void;
   onClearSave: () => void;
-  onDebugAdvanceDays?: (days: number) => void;
-  onDebugAddCash?: (cents: number) => void;
-  onDebugTriggerPrison?: () => void;
   onClose: () => void;
 }) {
-  const [showInspector, setShowInspector] = useState(false);
   const [importText, setImportText] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const saveStatus = getSaveStatus();
@@ -291,7 +301,7 @@ export function SettingsModal({
         <div className="border-b-2 border-[#261B16] px-5 py-3.5 flex items-center justify-between">
           <div>
             <p className="font-typewriter text-[10px] uppercase tracking-[0.2em] text-[#651D20]">
-              MADE — Alpha 0.1
+              MADE — {GAME_CONFIG.appVersionLabel}
             </p>
             <h2 className="font-display text-xl font-bold text-[#261B16]">
               Settings & Persistent Ledger
@@ -320,7 +330,7 @@ export function SettingsModal({
             <p className="font-semibold">{saveStatus.cloudStatusLabel}</p>
             {world && (
               <p className="text-[11px] text-[#261B16]/75">
-                World Seed: #{world.worldSeed} · Last Saved:{' '}
+                World Seed: #{world.worldSeed} · Save Schema v{world.saveVersion} · Last Saved:{' '}
                 {new Date(world.lastSavedEpochMs).toLocaleTimeString()}
               </p>
             )}
@@ -417,76 +427,6 @@ export function SettingsModal({
               <span>Delete Local Save</span>
             </button>
           </div>
-
-          {/* Tucked-Away Alpha Simulation Inspector (Only visible when explicitly toggled) */}
-          {world && (
-            <div className="border-t border-[#261B16]/25 pt-3 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => setShowInspector((v) => !v)}
-                className="underline text-[#651D20] text-[11px] uppercase"
-              >
-                {showInspector ? 'Hide Alpha Simulation Audit Tools' : 'Open Alpha Simulation Audit Tools'}
-              </button>
-
-              {showInspector && (
-                <div className="bg-[#24140F] text-[#E7D2AB] p-3.5 space-y-3 border border-[#B99254]/45">
-                  <div className="flex flex-wrap gap-2">
-                    {onDebugAdvanceDays && (
-                      <button
-                        type="button"
-                        onClick={() => onDebugAdvanceDays(1)}
-                        className="px-2.5 py-1.5 bg-[#361E16] border border-[#B99254]/50 text-[11px]"
-                      >
-                        +1 Day Tick
-                      </button>
-                    )}
-                    {onDebugAdvanceDays && (
-                      <button
-                        type="button"
-                        onClick={() => onDebugAdvanceDays(7)}
-                        className="px-2.5 py-1.5 bg-[#361E16] border border-[#B99254]/50 text-[11px]"
-                      >
-                        +7 Days (1 Week)
-                      </button>
-                    )}
-                    {onDebugAddCash && (
-                      <button
-                        type="button"
-                        onClick={() => onDebugAddCash(500000)}
-                        className="px-2.5 py-1.5 bg-[#414B2A] border border-[#B99254]/50 text-[11px]"
-                      >
-                        +$5,000 Test Capital
-                      </button>
-                    )}
-                    {onDebugTriggerPrison && !world.prison.isImprisoned && (
-                      <button
-                        type="button"
-                        onClick={onDebugTriggerPrison}
-                        className="px-2.5 py-1.5 bg-[#8B211F] border border-[#D2B47A]/50 text-[11px]"
-                      >
-                        Test Warrant & Prison
-                      </button>
-                    )}
-                  </div>
-
-                  <div>
-                    <span className="text-[10px] uppercase text-[#B99254] block mb-1">
-                      Recent Autonomous NPC Decision Log
-                    </span>
-                    <div className="max-h-36 overflow-y-auto space-y-1 text-[11px]">
-                      {world.simulationLog.slice(0, 8).map((log) => (
-                        <div key={log.id} className="border-b border-[#B99254]/15 pb-1">
-                          <span className="text-[#D2B47A]">[D{log.day}] {log.actor}:</span> {log.action} —{' '}
-                          <span className="text-[#E7D2AB]/75">{log.rationale}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </div>
     </div>

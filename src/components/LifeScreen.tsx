@@ -1,23 +1,26 @@
 /**
  * LIFE SCREEN — Vintage Personal File Dossier
  * Character identity, health/fatigue/stress with text labels, 12 diminishing-returns skills,
- * active employment & daily actions, possessions, police/court record, and milestones.
+ * employment, housing lease adjustments (recovery), buy/sell possessions, pending eviction notices,
+ * legal record, and persistent Chicago legacy.
  */
 
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Briefcase,
   ClipboardCheck,
   Clock,
   FileWarning,
   GraduationCap,
   History,
+  Home,
   Moon,
   ShoppingBag,
 } from 'lucide-react';
-import { BACKGROUNDS, POSSESSIONS_CATALOG, SKILL_LABELS } from '../core/config';
-import { formatCents } from '../core/money';
-import type { SkillKey, WorldState } from '../core/types';
+import { BACKGROUNDS, HOUSING_TIERS, POSSESSIONS_CATALOG, SKILL_LABELS } from '../core/config';
+import { formatCents, getUpcomingObligations } from '../core/money';
+import type { HousingTierId, SkillKey, WorldState } from '../core/types';
 import { formatChicagoDate, formatClockTime } from '../core/worldGen';
 import { VintagePortrait } from './VintageArt';
 
@@ -28,6 +31,8 @@ interface LifeScreenProps {
   onAdvanceDay: () => void;
   onTrainSkill: (skill: 'accounting' | 'negotiation' | 'legal' | 'endurance' | 'observation') => void;
   onBuyPossession: (catalogId: string) => void;
+  onSellPossession: (possessionId: string) => void;
+  onChangeHousingTier: (tierId: HousingTierId) => void;
   onPostBail: (caseId: string) => void;
   onCompleteContract: (contractId: string) => void;
   onStartSuccession: () => void;
@@ -48,6 +53,8 @@ export function LifeScreen({
   onAdvanceDay,
   onTrainSkill,
   onBuyPossession,
+  onSellPossession,
+  onChangeHousingTier,
   onPostBail,
   onCompleteContract,
   onStartSuccession,
@@ -60,10 +67,29 @@ export function LifeScreen({
   const empProp = player.employment ? world.properties[player.employment.propertyId] : null;
   const attorney = player.activeAttorneyNpcId ? world.npcs[player.activeAttorneyNpcId] : null;
   const activeContracts = (world.contracts ?? []).filter((c) => c.status === 'active');
+  const openDecisions = (world.pendingDecisions ?? []).filter((d) => !d.resolved);
+  const obligations = getUpcomingObligations(world);
+  const currentTier = HOUSING_TIERS[player.housingTier ?? 'walkup_apartment'];
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto vintage-leather p-3 sm:p-5">
       <div className="max-w-5xl mx-auto vintage-paper border border-[#877C69] shadow-[0_12px_36px_rgba(0,0,0,0.55)] p-5 sm:p-7 space-y-6">
+        {/* Urgent Pending Decisions / Eviction Notice Banner */}
+        {openDecisions.length > 0 && (
+          <div className="bg-[#421216] text-[#F2E3C5] border-2 border-[#D2B47A] p-4 space-y-1.5 font-typewriter text-xs">
+            <div className="flex items-center gap-2 text-[#D2B47A] font-semibold uppercase tracking-wider">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Pending Notice Requiring Action ({openDecisions.length})</span>
+            </div>
+            {openDecisions.map((dec) => (
+              <div key={dec.id} className="pt-1 border-t border-[#D2B47A]/25">
+                <strong className="block">{dec.title} (Deadline Day {dec.deadlineDay})</strong>
+                <p className="text-[#E7D2AB] mt-0.5">{dec.summary}</p>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Top Personal File Header */}
         <div className="flex flex-col sm:flex-row items-start gap-5 border-b-2 border-[#261B16] pb-5">
           <VintagePortrait
@@ -81,14 +107,14 @@ export function LifeScreen({
             </h1>
             <p className="font-serif-body text-xs text-[#261B16]/85">
               Age {player.age} (Born {player.birthYear}) · {bg.title} · Residence:{' '}
-              {world.neighborhoods[player.homeNeighborhoodId]?.name}
+              {world.neighborhoods[player.homeNeighborhoodId]?.name} ({currentTier.name})
             </p>
             <div className="pt-1 flex flex-wrap gap-x-4 gap-y-1 font-typewriter text-xs text-[#261B16]">
               <span>
                 Status: <strong className="text-[#651D20]">{org ? `${player.rank}, ${org.name}` : player.rank}</strong>
               </span>
+              <span>Due Tonight: <strong className="text-[#8B211F] tabular-nums">{formatCents(obligations.totalCents)}</strong></span>
               <span>Strength: {player.strengthTrait}</span>
-              <span>Weakness: {player.weaknessTrait}</span>
             </div>
           </div>
         </div>
@@ -128,7 +154,7 @@ export function LifeScreen({
           </div>
         )}
 
-        {/* Condition & Standing Meters (Explicit Text + Tabular Numbers, Never Hue-Only) */}
+        {/* Condition & Standing Meters */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 font-typewriter text-xs">
           {[
             { label: 'Health', val: player.health, status: statusWord(player.health), tone: 'text-[#414B2A]' },
@@ -211,13 +237,14 @@ export function LifeScreen({
           </div>
         </div>
 
-        {/* Employment, Possessions & Legal Dossier */}
+        {/* Employment, Housing Lease, Possessions & Legal Dossier */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Employment & Possessions */}
+          {/* Employment, Housing & Possessions */}
           <div className="space-y-4">
-            <div className="bg-[#F2E3C5] border border-[#261B16]/30 p-4 space-y-2">
-              <h3 className="font-display text-base font-bold text-[#261B16]">
-                Current Employment & Residence
+            <div className="bg-[#F2E3C5] border border-[#261B16]/30 p-4 space-y-3">
+              <h3 className="font-display text-base font-bold text-[#261B16] flex items-center gap-2">
+                <Home className="w-4 h-4 text-[#651D20]" />
+                Employment, Housing Lease & Living Costs
               </h3>
               <div className="font-typewriter text-xs space-y-1 text-[#261B16]/90">
                 <p>
@@ -235,7 +262,11 @@ export function LifeScreen({
                   </p>
                 )}
                 <p>
-                  Daily Apartment Rent: <strong className="text-[#8B211F]">{formatCents(player.dailyRentCents)}/day</strong>
+                  Living Quarters: <strong>{currentTier.name}</strong> ({formatCents(player.dailyRentCents)}/day rent)
+                </p>
+                <p>
+                  Total Due Tonight: <strong className="text-[#8B211F]">{formatCents(obligations.totalCents)}</strong>{' '}
+                  <span className="text-[10px] text-[#261B16]/70">({obligations.label})</span>
                 </p>
                 <p>
                   Defense Counsel:{' '}
@@ -244,6 +275,41 @@ export function LifeScreen({
                   </strong>
                 </p>
               </div>
+
+              {!world.prison.isImprisoned && (
+                <div className="border-t border-[#261B16]/20 pt-2.5 space-y-1.5">
+                  <span className="font-typewriter text-[10px] uppercase tracking-wider text-[#651D20] block">
+                    Adjust Living Quarters (Downsize to Cut Daily Burn or Upgrade)
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                    {(['boarding_room', 'walkup_apartment', 'comfortable_flat'] as HousingTierId[]).map(
+                      (tierId) => {
+                        const tier = HOUSING_TIERS[tierId];
+                        const isCurrent = (player.housingTier ?? 'walkup_apartment') === tierId;
+                        const hoodRent = world.neighborhoods[player.homeNeighborhoodId]?.rentLevelCents ?? 4600;
+                        const rentPreview =
+                          tier.fixedDailyRentCents ?? hoodRent + tier.rentOffsetCents;
+                        return (
+                          <button
+                            key={tierId}
+                            type="button"
+                            disabled={isCurrent}
+                            onClick={() => onChangeHousingTier(tierId)}
+                            className={`min-h-[38px] px-2 py-1.5 font-typewriter text-[10px] uppercase border text-left ${
+                              isCurrent
+                                ? 'bg-[#414B2A] text-[#F2E3C5] border-[#414B2A]'
+                                : 'bg-[#E7D2AB] hover:bg-[#DFC495] text-[#261B16] border-[#261B16]/35'
+                            }`}
+                          >
+                            <span className="block font-semibold truncate">{tier.name}</span>
+                            <span className="block opacity-85">{formatCents(rentPreview)}/day</span>
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="bg-[#F2E3C5] border border-[#261B16]/30 p-4 space-y-3">
@@ -269,20 +335,34 @@ export function LifeScreen({
                     No vehicles or personal assets acquired yet.
                   </p>
                 ) : (
-                  player.possessions.map((item) => (
-                    <div key={item.id} className="py-2 flex items-start justify-between gap-2">
-                      <div>
-                        <span className="font-serif-body font-bold text-[#261B16] block">{item.name}</span>
-                        <span className="text-[11px] text-[#261B16]/75">
-                          {item.description}
-                          {item.storageBonusUnits > 0 ? ` (+${item.storageBonusUnits} storage)` : ''}
-                        </span>
+                  player.possessions.map((item) => {
+                    const resaleCents = Math.round(item.purchaseValueCents * 0.65);
+                    return (
+                      <div key={item.id} className="py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-serif-body font-bold text-[#261B16] block">{item.name}</span>
+                          <span className="text-[11px] text-[#261B16]/75 block">
+                            {item.storageBonusUnits > 0 ? `+${item.storageBonusUnits} storage · ` : ''}
+                            Upkeep {formatCents(item.dailyUpkeepCents)}/day
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="tabular-nums text-[#261B16]">
+                            {formatCents(item.purchaseValueCents)}
+                          </span>
+                          {!world.prison.isImprisoned && (
+                            <button
+                              type="button"
+                              onClick={() => onSellPossession(item.id)}
+                              className="min-h-[32px] px-2.5 bg-[#651D20] hover:bg-[#421216] text-[#F2E3C5] text-[10px] uppercase"
+                            >
+                              Sell ({formatCents(resaleCents)})
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <span className="tabular-nums text-[#261B16] shrink-0">
-                        {formatCents(item.purchaseValueCents)}
-                      </span>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 

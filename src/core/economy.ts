@@ -1,18 +1,39 @@
 /**
- * Fully Simulated Dynamic Economy, Inventory, Employment, and Business Engine
- * All currency calculations use strictly integer cents.
+ * MADE — Dynamic Economy, Finite Markets, Employment & Business Engine (Alpha 0.1.3)
+ *
+ * Guarantees:
+ * - Strictly integer-cent accounting routed through executeTransfer().
+ * - Finite market inventory and finite buyer purchasing budgets (zero infinite liquidity).
+ * - Realistic bid/ask spread (sellQuoteCents > buyQuoteCents) preventing zero-time arbitrage.
+ * - Dynamic pricing with producer supply response and separated attempted vs completed demand.
+ * - Full business accounting including daily rent to actual landlords, strict separation of
+ *   business vs personal cash, and persistent insolvency/closure consequences.
+ * - Legitimate financial recovery actions (sellPossession, changeHousingTier, capital contribution).
  */
 
-import { BUSINESS_TYPE_CONFIGS, POSSESSIONS_CATALOG } from './config';
+import { BUSINESS_TYPE_CONFIGS, COMMODITIES, GAME_CONFIG, HOUSING_TIERS, POSSESSIONS_CATALOG } from './config';
 import {
+  computeMarketQuotes,
   ensureIntCents,
+  executeTransfer,
   formatCents,
+  getAccountBalanceCents,
+  getMarketBuyQuoteCents,
+  getMarketSellQuoteCents,
   getPlayerStorageSummary,
+  getTradeHandlingMinutes,
+  isExternalAccount,
+  reconcilePlayerDebtAccount,
+  recordOrConsolidateArrears,
   recordTransaction,
+  resolveOwnerAccountId,
+  syncPlayerBusinessFundsAccount,
 } from './money';
 import { SeededRNG } from './rng';
 import type {
   CommodityId,
+  FinancialAccountId,
+  HousingTierId,
   SkillKey,
   WorldState,
 } from './types';
@@ -31,7 +52,6 @@ export function awardSkillExperience(
 ): number {
   const rec = state.player.skills[skill];
   if (!rec) return 0;
-  // Diminishing returns: 100%, 60%, 35%, 18%, 8% for repeated actions same day
   const factor = 1 / (1 + rec.practiceCountToday * 0.75);
   const headroom = Math.max(0.15, (100 - rec.value) / 100);
   const gained = Math.max(0.2, Number((basePoints * factor * headroom).toFixed(2)));
@@ -41,51 +61,129 @@ export function awardSkillExperience(
 }
 
 /**
- * Updates market commodity prices using the configurable supply/demand elasticity formula:
- * DemandRatio = CurrentDemand / max(AvailableSupply, 1)
- * TargetPrice = BasePrice * clamp(DemandRatio ^ Elasticity, 0.4, 3.0)
- * CurrentPrice = PreviousPrice + SmoothingFactor * (TargetPrice - PreviousPrice)
+ * Daily market supply replenishment, exchange budget clearing, and dynamic price discovery.
+ * Separates completed purchases (recentDemand) from unmet/attempted demand (attemptedDemand)
+ * and responds to high prices with realistic producer supply shipments so staples never pin
+ * permanently at the 3.0x price ceiling.
  */
 export function updateMarketPrices(state: WorldState, rng: SeededRNG): void {
   const avgCommercialDemand =
     Object.values(state.neighborhoods).reduce((sum, n) => sum + n.commercialDemand, 0) /
     Math.max(1, Object.keys(state.neighborhoods).length);
-  const macroDemandFactor = 0.85 + (avgCommercialDemand / 100) * 0.3;
+  const macroDemandFactor = 0.9 + (avgCommercialDemand / 100) * 0.2;
 
   for (const comm of Object.values(state.market)) {
-    // Organic NPC production & consumption keeps markets alive without runaway inflation
-    const npcProduction = Math.max(4, Math.round(comm.availableSupply * 0.08 + rng.int(4, 14)));
-    const npcConsumption = Math.max(
-      4,
-      Math.round(comm.currentDemand * 0.08 * macroDemandFactor + rng.int(4, 14))
+    const cfg = COMMODITIES.find((c) => c.id === comm.id);
+    const normalStock = comm.normalStockTarget ?? cfg?.normalStockTarget ?? 72;
+    const baseReplenishment = comm.replenishmentRate ?? cfg?.replenishmentRate ?? 8;
+    const maxCap = comm.storageCapacity ?? cfg?.storageCapacity ?? normalStock * 2.5;
+    const targetBudget = comm.targetBudgetCents ?? cfg?.initialBudgetCents ?? 550000;
+
+    if (typeof comm.purchasingBudgetCents !== 'number') {
+      comm.purchasingBudgetCents = targetBudget;
+    }
+
+    // 1. Producer supply arrivals scale with current market price (high prices draw shipments)
+    const priceRatio = comm.currentPriceCents / Math.max(1, comm.basePriceCents);
+    const producerIncentive = clamp(0.75 + (priceRatio - 1) * 0.85, 0.55, 1.9);
+    const stockShortfall = Math.max(0, normalStock - comm.availableSupply);
+    const restockFromProducers = Math.max(
+      1,
+      Math.round(baseReplenishment * producerIncentive + stockShortfall * 0.28 + rng.int(-2, 3))
     );
 
-    // Mean-reverting drift toward healthy Chicago volume so markets never hit zero or infinity
-    const supplyDrift = Math.round((110 - comm.availableSupply) * 0.12);
-    const demandDrift = Math.round((115 - comm.currentDemand) * 0.12);
+    // Organic city-wide wholesale consumption scaled down if price is elevated
+    const priceDemandDamping = clamp(1.12 - (priceRatio - 1) * 0.45, 0.45, 1.35);
+    const cityWholesaleDraw = Math.max(
+      1,
+      Math.round(baseReplenishment * macroDemandFactor * priceDemandDamping + rng.int(-2, 3))
+    );
 
     comm.availableSupply = clamp(
-      comm.availableSupply + npcProduction - npcConsumption + supplyDrift,
-      18,
-      360
-    );
-    comm.currentDemand = clamp(
-      comm.currentDemand + rng.int(-8, 9) + demandDrift,
-      20,
-      360
+      comm.availableSupply + restockFromProducers - cityWholesaleDraw,
+      0,
+      maxCap
     );
 
-    const demandRatio = comm.currentDemand / Math.max(comm.availableSupply, 1);
+    // 2. Rebalance exchange purchasing budget explicitly via external_consumer_sector
+    //    so Chicago wholesale clearing is conserved and reconciled to the cent.
+    const budgetDelta = targetBudget - comm.purchasingBudgetCents;
+    if (Math.abs(budgetDelta) >= 10000) {
+      const clearingCents = Math.round(Math.abs(budgetDelta) * 0.35);
+      if (budgetDelta > 0) {
+        executeTransfer(state, {
+          sourceAccount: 'external_consumer_sector',
+          destinationAccount: `market:${comm.id}`,
+          amountCents: clearingCents,
+          category: 'market_replenishment',
+          associatedEntityId: comm.id,
+          associatedEntityName: comm.name,
+          description: `External wholesale clearing inflow for ${comm.name} exchange`,
+          recordInPlayerLedger: false,
+        });
+      } else {
+        executeTransfer(state, {
+          sourceAccount: `market:${comm.id}`,
+          destinationAccount: 'external_wholesale_producers',
+          amountCents: Math.min(clearingCents, comm.purchasingBudgetCents),
+          category: 'market_replenishment',
+          associatedEntityId: comm.id,
+          associatedEntityName: comm.name,
+          description: `External producer settlement outflow from ${comm.name} exchange`,
+          recordInPlayerLedger: false,
+        });
+      }
+    }
+
+    // 3. Price discovery combining stock tightness + completed vs attempted flow pressure
+    const completedDemand = comm.recentDemand ?? 0;
+    const unmetDemand = comm.attemptedDemand ?? 0;
+    const completedSupply = comm.recentSupply ?? 0;
+
+    // Update rolling demand indicator smoothly for UI readability
+    const effectiveDemandUnits = Math.round(
+      normalStock + (completedDemand - completedSupply) * 0.8 + unmetDemand * 0.35 + rng.int(-4, 4)
+    );
+    comm.currentDemand = clamp(
+      Math.round(comm.currentDemand * 0.72 + effectiveDemandUnits * 0.28),
+      10,
+      maxCap
+    );
+
+    const stockTension = (normalStock - comm.availableSupply) / Math.max(10, normalStock);
+    const flowTension =
+      (completedDemand + unmetDemand * 0.35 - completedSupply) / Math.max(8, normalStock * 0.4);
+    const localNoise = rng.float(-0.07, 0.07);
+
+    const demandRatio = clamp(1 + stockTension * 0.78 + flowTension * 0.36 + localNoise, 0.35, 3.1);
     const multiplier = clamp(Math.pow(demandRatio, comm.elasticity), 0.4, 3.0);
     const targetPrice = Math.round(comm.basePriceCents * multiplier);
 
     comm.previousPriceCents = comm.currentPriceCents;
+    const minPrice = Math.round(comm.basePriceCents * 0.4);
+    const maxPrice = Math.round(comm.basePriceCents * 3.0);
     const nextPrice = Math.round(
       comm.previousPriceCents + comm.smoothingFactor * (targetPrice - comm.previousPriceCents)
     );
-    comm.currentPriceCents = ensureIntCents(
-      clamp(nextPrice, Math.round(comm.basePriceCents * 0.4), Math.round(comm.basePriceCents * 3.0))
-    );
+    comm.currentPriceCents = ensureIntCents(clamp(nextPrice, minPrice, maxPrice));
+
+    const quotes = computeMarketQuotes(comm.currentPriceCents);
+    comm.buyQuoteCents = quotes.buyQuoteCents;
+    comm.sellQuoteCents = quotes.sellQuoteCents;
+
+    // Track whether commodity spent the day pinned near floor/ceiling
+    if (
+      comm.currentPriceCents >= Math.round(maxPrice * 0.98) ||
+      comm.currentPriceCents <= Math.round(minPrice * 1.03)
+    ) {
+      comm.daysAtPriceLimit = (comm.daysAtPriceLimit ?? 0) + 1;
+    }
+
+    // Reset daily flow accumulators
+    comm.recentDemand = 0;
+    comm.attemptedDemand = 0;
+    comm.recentSupply = 0;
+    comm.lastPriceUpdateDay = state.day;
 
     comm.priceHistoryCents.push(comm.currentPriceCents);
     if (comm.priceHistoryCents.length > 30) {
@@ -95,7 +193,8 @@ export function updateMarketPrices(state: WorldState, rng: SeededRNG): void {
 }
 
 /**
- * Buy commodity units at a property or market, strictly enforcing integer-cent balance and storage cap.
+ * Buy commodity units at a property offer OR finite Spot Market exchange.
+ * Enforces finite inventory, stale offer checks, idempotency, real seller credits, and storage caps.
  */
 export function buyCommodity(
   state: WorldState,
@@ -106,19 +205,91 @@ export function buyCommodity(
     sellerId: string;
     sellerName: string;
     propertyId: string;
+    counterpartyAccountId?: FinancialAccountId;
     isUnderground?: boolean;
     heatImpact?: number;
     onCredit?: boolean;
     creditDueDays?: number;
+    txId?: string;
+    expectedOfferVersion?: number;
+    expectedUnitPriceCents?: number;
   }
-): { ok: boolean; message: string } {
+): { ok: boolean; message: string; handlingMinutes?: number } {
+  if (state.prison.isImprisoned) {
+    return { ok: false, message: 'Cannot execute commodity purchases while imprisoned.' };
+  }
+
   const qty = Math.floor(params.quantity);
   if (qty <= 0) return { ok: false, message: 'Quantity must be at least 1.' };
 
   const comm = state.market[params.commodityId];
   if (!comm) return { ok: false, message: 'Unknown commodity.' };
 
-  const totalCost = ensureIntCents(qty * ensureIntCents(params.unitPriceCents));
+  const prop = state.properties[params.propertyId];
+  const isPropertyOfferTrade = Boolean(
+    prop?.activeOffer &&
+      prop.activeOffer.side === 'sell_to_player' &&
+      prop.activeOffer.commodityId === params.commodityId
+  );
+  const isSpotMarketTrade =
+    params.propertyId === 'spot_market' || params.sellerId === 'spot_market';
+
+  // Stale offer / price / quantity validation when buying against a property offer
+  if (prop && !isSpotMarketTrade && params.expectedOfferVersion !== undefined) {
+    const offer = prop.activeOffer;
+    if (!offer || offer.side !== 'sell_to_player' || offer.commodityId !== params.commodityId) {
+      return { ok: false, message: 'Offer is no longer available (stale offer rejected).' };
+    }
+    if ((offer.offerVersion ?? 1) !== params.expectedOfferVersion) {
+      return { ok: false, message: 'Offer terms changed before confirmation (stale offer rejected).' };
+    }
+    if (offer.expiresDay < state.day) {
+      return { ok: false, message: 'Offer has expired.' };
+    }
+  }
+
+  if (isPropertyOfferTrade && prop?.activeOffer) {
+    if (prop.activeOffer.expiresDay < state.day) {
+      return { ok: false, message: 'This property offer has expired.' };
+    }
+    if (qty > prop.activeOffer.quantityAvailable) {
+      comm.attemptedDemand = (comm.attemptedDemand ?? 0) + qty;
+      return {
+        ok: false,
+        message: `Seller only has ${prop.activeOffer.quantityAvailable} ${comm.unitLabel}(s) available.`,
+      };
+    }
+    if (
+      params.expectedUnitPriceCents !== undefined &&
+      prop.activeOffer.unitPriceCents !== ensureIntCents(params.expectedUnitPriceCents)
+    ) {
+      return { ok: false, message: 'Quoted price changed before confirmation.' };
+    }
+  } else if (isSpotMarketTrade) {
+    if (qty > comm.availableSupply) {
+      comm.attemptedDemand = (comm.attemptedDemand ?? 0) + qty;
+      return {
+        ok: false,
+        message: `Spot Exchange only has ${comm.availableSupply} ${comm.unitLabel}(s) in stock.`,
+      };
+    }
+    const liveAsk = getMarketSellQuoteCents(state, params.commodityId);
+    if (
+      params.expectedUnitPriceCents !== undefined &&
+      Math.abs(liveAsk - ensureIntCents(params.expectedUnitPriceCents)) > 0
+    ) {
+      return { ok: false, message: 'Market ask quote moved before confirmation.' };
+    }
+  } else if (qty > comm.availableSupply) {
+    comm.attemptedDemand = (comm.attemptedDemand ?? 0) + qty;
+    return {
+      ok: false,
+      message: `Insufficient market stock (${comm.availableSupply} ${comm.unitLabel}(s) available).`,
+    };
+  }
+
+  const unitPrice = ensureIntCents(params.unitPriceCents);
+  const totalCost = ensureIntCents(qty * unitPrice);
   const requiredStorage = qty * comm.unitStorageSize;
   const storage = getPlayerStorageSummary(state);
 
@@ -129,44 +300,72 @@ export function buyCommodity(
     };
   }
 
+  // Resolve real recipient account
+  const sellerAccount: FinancialAccountId = isSpotMarketTrade
+    ? `market:${params.commodityId}`
+    : params.counterpartyAccountId ??
+      prop?.activeOffer?.counterpartyAccountId ??
+      resolveOwnerAccountId(state, params.sellerId, `market:${params.commodityId}` as unknown as 'external_consumer_sector');
+
   if (params.onCredit) {
-    // Credit arrangement creates an explicit debt record instead of deducting cash
+    const dueDay = state.day + (params.creditDueDays ?? 7);
+    const leaseId = `trade_credit_${params.commodityId}_${state.day}_${state.debts.length + 1}`;
     state.debts.push({
       id: `debt_trade_${state.day}_${state.debts.length + 1}`,
       creditorId: params.sellerId,
       creditorName: params.sellerName,
       debtorId: 'player',
       debtorName: `${state.player.firstName} ${state.player.lastName}`,
+      obligationType: 'trade_credit',
+      contractOrLeaseId: leaseId,
       principalCents: totalCost,
+      accruedChargesCents: 0,
+      paymentsReceivedCents: 0,
       remainingCents: totalCost,
       interestBpsWeekly: 800,
-      dueDay: state.day + (params.creditDueDays ?? 7),
+      originalDueDay: dueDay,
+      mostRecentDueDay: dueDay,
+      dueDay,
+      nextReviewDay: dueDay,
       reason: `Trade credit for ${qty} ${comm.unitLabel}(s) of ${comm.name}`,
+      termsSummary: `Unsecured trade credit (8%/wk past Day ${dueDay})`,
+      collateralAssetId: null,
       missedPayments: 0,
+      enforcementStage: 'current',
       status: 'active',
     });
-    recordTransaction(state, {
-      sourceAccount: 'system_economy',
+    const memoTx = recordTransaction(state, {
+      txId: params.txId,
+      sourceAccount: sellerAccount,
       destinationAccount: 'player_debts',
       amountCents: totalCost,
       category: 'credit_issued',
       associatedEntityId: params.sellerId,
       associatedEntityName: params.sellerName,
-      description: `Credit extended for ${qty}x ${comm.name}`,
+      contractOrEventId: leaseId,
+      description: `Trade credit extended for ${qty}x ${comm.name}`,
       allowOverdraft: true,
     });
+    if (!memoTx.ok) {
+      state.debts.pop();
+      reconcilePlayerDebtAccount(state);
+      return { ok: false, message: memoTx.error ?? 'Duplicate or invalid credit order.' };
+    }
+    reconcilePlayerDebtAccount(state);
   } else {
-    const tx = recordTransaction(state, {
+    const tx = executeTransfer(state, {
+      txId: params.txId,
       sourceAccount: 'player_cash',
-      destinationAccount: 'system_economy',
+      destinationAccount: sellerAccount,
       amountCents: totalCost,
       category: 'trade_purchase',
       associatedEntityId: params.sellerId,
       associatedEntityName: params.sellerName,
-      description: `Purchased ${qty} ${comm.unitLabel}(s) of ${comm.name} @ ${formatCents(params.unitPriceCents)}`,
+      contractOrEventId: prop?.activeOffer?.id ?? null,
+      description: `Purchased ${qty} ${comm.unitLabel}(s) of ${comm.name} @ ${formatCents(unitPrice)}`,
     });
     if (!tx.ok) {
-      return { ok: false, message: tx.error ?? 'Unable to complete purchase.' };
+      return { ok: false, message: tx.reason ?? 'Unable to complete purchase.' };
     }
   }
 
@@ -176,21 +375,29 @@ export function buyCommodity(
   );
   if (existing) {
     const weightedTotal =
-      existing.quantity * existing.unitCostCents + qty * ensureIntCents(params.unitPriceCents);
+      existing.quantity * existing.unitCostCents + qty * unitPrice;
     existing.quantity += qty;
     existing.unitCostCents = Math.round(weightedTotal / existing.quantity);
   } else {
     state.inventory.push({
       commodityId: params.commodityId,
       quantity: qty,
-      unitCostCents: ensureIntCents(params.unitPriceCents),
+      unitCostCents: unitPrice,
       locationPropertyId: params.propertyId,
     });
   }
 
-  // Impact real supply & demand!
-  comm.availableSupply = Math.max(10, comm.availableSupply - qty);
-  comm.currentDemand = Math.min(360, comm.currentDemand + Math.ceil(qty * 0.6));
+  // Update real finite inventory & completed demand
+  if (isPropertyOfferTrade && prop?.activeOffer) {
+    prop.activeOffer.quantityAvailable = Math.max(0, prop.activeOffer.quantityAvailable - qty);
+    if (prop.activeOffer.quantityAvailable === 0) {
+      prop.activeOffer = null;
+    }
+    comm.recentDemand = (comm.recentDemand ?? 0) + qty;
+  } else {
+    comm.availableSupply = Math.max(0, comm.availableSupply - qty);
+    comm.recentDemand = (comm.recentDemand ?? 0) + qty;
+  }
 
   // Underground heat & skill gain
   if (params.isUnderground || comm.isRestricted) {
@@ -201,29 +408,23 @@ export function buyCommodity(
   awardSkillExperience(state, 'negotiation', 1.2);
   awardSkillExperience(state, 'organization', 0.8);
 
-  // Reduce active property offer quantity if applicable
-  const prop = state.properties[params.propertyId];
-  if (
-    prop?.activeOffer &&
-    prop.activeOffer.side === 'sell_to_player' &&
-    prop.activeOffer.commodityId === params.commodityId
-  ) {
-    prop.activeOffer.quantityAvailable = Math.max(0, prop.activeOffer.quantityAvailable - qty);
-    if (prop.activeOffer.quantityAvailable === 0) {
-      prop.activeOffer = null;
-    }
-  }
+  const targetHood =
+    prop?.neighborhoodId ?? comm.locationNeighborhoodId ?? state.player.currentNeighborhoodId;
+  const handlingMinutes = getTradeHandlingMinutes(state.player.currentNeighborhoodId, targetHood);
+  state.player.currentNeighborhoodId = targetHood;
 
   if (state.tutorialStep === 1) state.tutorialStep = 2;
 
   return {
     ok: true,
     message: `Acquired ${qty} ${comm.unitLabel}(s) of ${comm.name} for ${formatCents(totalCost)}${params.onCredit ? ' on credit' : ''}.`,
+    handlingMinutes,
   };
 }
 
 /**
- * Sell commodity units from player inventory.
+ * Sell commodity units from player inventory to a funded property buyer or finite Spot Market exchange.
+ * Strictly atomic: validates buyer inventory room, stale offer, and buyer funds BEFORE modifying inventory.
  */
 export function sellCommodity(
   state: WorldState,
@@ -234,10 +435,18 @@ export function sellCommodity(
     buyerId: string;
     buyerName: string;
     propertyId?: string;
+    counterpartyAccountId?: FinancialAccountId;
     isUnderground?: boolean;
     heatImpact?: number;
+    txId?: string;
+    expectedOfferVersion?: number;
+    expectedUnitPriceCents?: number;
   }
-): { ok: boolean; message: string; profitCents?: number } {
+): { ok: boolean; message: string; profitCents?: number; handlingMinutes?: number } {
+  if (state.prison.isImprisoned) {
+    return { ok: false, message: 'Cannot conduct street sales while imprisoned.' };
+  }
+
   const qty = Math.floor(params.quantity);
   if (qty <= 0) return { ok: false, message: 'Quantity must be at least 1.' };
 
@@ -252,6 +461,101 @@ export function sellCommodity(
     return { ok: false, message: `You only have ${totalOwned} ${comm.unitLabel}(s) in storage.` };
   }
 
+  const prop = params.propertyId ? state.properties[params.propertyId] : null;
+  const isSpotMarketSale =
+    !params.propertyId || params.propertyId === 'spot_market' || params.buyerId === 'spot_market';
+  const isPropertyOfferSale = Boolean(
+    prop?.activeOffer &&
+      prop.activeOffer.side === 'buy_from_player' &&
+      prop.activeOffer.commodityId === params.commodityId
+  );
+
+  // Stale offer validation
+  if (prop && !isSpotMarketSale && params.expectedOfferVersion !== undefined) {
+    const offer = prop.activeOffer;
+    if (!offer || offer.side !== 'buy_from_player' || offer.commodityId !== params.commodityId) {
+      return { ok: false, message: 'Buyer offer is no longer available (stale offer rejected).' };
+    }
+    if ((offer.offerVersion ?? 1) !== params.expectedOfferVersion) {
+      return { ok: false, message: 'Buyer offer changed before confirmation (stale offer rejected).' };
+    }
+    if (offer.expiresDay < state.day) {
+      return { ok: false, message: 'Buyer offer has expired.' };
+    }
+  }
+
+  if (isPropertyOfferSale && prop?.activeOffer) {
+    if (prop.activeOffer.expiresDay < state.day) {
+      return { ok: false, message: 'This buyer offer has expired.' };
+    }
+    if (qty > prop.activeOffer.quantityAvailable) {
+      return {
+        ok: false,
+        message: `Buyer only wants ${prop.activeOffer.quantityAvailable} ${comm.unitLabel}(s).`,
+      };
+    }
+    if (
+      params.expectedUnitPriceCents !== undefined &&
+      prop.activeOffer.unitPriceCents !== ensureIntCents(params.expectedUnitPriceCents)
+    ) {
+      return { ok: false, message: 'Buyer quote changed before confirmation.' };
+    }
+  }
+
+  if (isSpotMarketSale) {
+    const maxCap = comm.storageCapacity ?? 240;
+    if (comm.availableSupply + qty > maxCap) {
+      return {
+        ok: false,
+        message: `Exchange warehouse full (room for ${Math.max(0, maxCap - comm.availableSupply)} more ${comm.unitLabel}(s)).`,
+      };
+    }
+    const liveBid = getMarketBuyQuoteCents(state, params.commodityId);
+    if (
+      params.expectedUnitPriceCents !== undefined &&
+      Math.abs(liveBid - ensureIntCents(params.expectedUnitPriceCents)) > 0
+    ) {
+      return { ok: false, message: 'Market bid quote changed before confirmation.' };
+    }
+  }
+
+  const unitPrice = ensureIntCents(params.unitPriceCents);
+  const revenue = ensureIntCents(qty * unitPrice);
+
+  // Resolve real funded buyer account
+  const buyerAccount: FinancialAccountId = isSpotMarketSale
+    ? `market:${params.commodityId}`
+    : params.counterpartyAccountId ??
+      prop?.activeOffer?.counterpartyAccountId ??
+      resolveOwnerAccountId(state, params.buyerId, 'external_consumer_sector');
+
+  if (!isExternalAccount(buyerAccount)) {
+    const buyerFunds = getAccountBalanceCents(state, buyerAccount);
+    if (buyerFunds < revenue) {
+      return {
+        ok: false,
+        message: `Buyer lacks funds for ${formatCents(revenue)} (available budget: ${formatCents(buyerFunds)}).`,
+      };
+    }
+  }
+
+  // Execute atomic payment FIRST; if rejected (e.g. duplicate txId), inventory remains completely untouched!
+  const tx = executeTransfer(state, {
+    txId: params.txId,
+    sourceAccount: buyerAccount,
+    destinationAccount: 'player_cash',
+    amountCents: revenue,
+    category: 'trade_sale',
+    associatedEntityId: params.buyerId,
+    associatedEntityName: params.buyerName,
+    contractOrEventId: prop?.activeOffer?.id ?? null,
+    description: `Sold ${qty} ${comm.unitLabel}(s) of ${comm.name} @ ${formatCents(unitPrice)}`,
+  });
+  if (!tx.ok) {
+    return { ok: false, message: tx.reason ?? 'Sale failed.' };
+  }
+
+  // Deduct sold inventory lots & compute realized profit
   let remaining = qty;
   let costBasisCents = 0;
   for (let i = state.inventory.length - 1; i >= 0 && remaining > 0; i--) {
@@ -266,22 +570,16 @@ export function sellCommodity(
     }
   }
 
-  const revenue = ensureIntCents(qty * ensureIntCents(params.unitPriceCents));
   const profit = revenue - costBasisCents;
 
-  recordTransaction(state, {
-    sourceAccount: 'system_economy',
-    destinationAccount: 'player_cash',
-    amountCents: revenue,
-    category: 'trade_sale',
-    associatedEntityId: params.buyerId,
-    associatedEntityName: params.buyerName,
-    description: `Sold ${qty} ${comm.unitLabel}(s) of ${comm.name} @ ${formatCents(params.unitPriceCents)}`,
-  });
-
-  // Update real market supply/demand
-  comm.availableSupply = Math.min(360, comm.availableSupply + qty);
-  comm.currentDemand = Math.max(15, comm.currentDemand - Math.ceil(qty * 0.5));
+  // Update real market supply/flow
+  if (isSpotMarketSale) {
+    comm.availableSupply = Math.min(comm.storageCapacity ?? 240, comm.availableSupply + qty);
+  } else if (prop?.businessId && state.businesses[prop.businessId]?.inputCommodityId === params.commodityId) {
+    const buyerBiz = state.businesses[prop.businessId];
+    buyerBiz.inputStock = Math.min(buyerBiz.storageCapacity, buyerBiz.inputStock + qty);
+  }
+  comm.recentSupply = (comm.recentSupply ?? 0) + qty;
 
   if (params.isUnderground || comm.isRestricted) {
     const heatAdd = params.heatImpact ?? Math.max(5, qty * 2);
@@ -294,29 +592,28 @@ export function sellCommodity(
   awardSkillExperience(state, 'negotiation', 1.4);
   awardSkillExperience(state, 'accounting', 0.9);
 
-  if (params.propertyId) {
-    const prop = state.properties[params.propertyId];
-    if (
-      prop?.activeOffer &&
-      prop.activeOffer.side === 'buy_from_player' &&
-      prop.activeOffer.commodityId === params.commodityId
-    ) {
-      prop.activeOffer.quantityAvailable = Math.max(0, prop.activeOffer.quantityAvailable - qty);
-      if (prop.activeOffer.quantityAvailable === 0) {
-        prop.activeOffer = null;
-      }
+  if (isPropertyOfferSale && prop?.activeOffer) {
+    prop.activeOffer.quantityAvailable = Math.max(0, prop.activeOffer.quantityAvailable - qty);
+    if (prop.activeOffer.quantityAvailable === 0) {
+      prop.activeOffer = null;
     }
   }
+
+  const targetHood =
+    prop?.neighborhoodId ?? comm.locationNeighborhoodId ?? state.player.currentNeighborhoodId;
+  const handlingMinutes = getTradeHandlingMinutes(state.player.currentNeighborhoodId, targetHood);
+  state.player.currentNeighborhoodId = targetHood;
 
   return {
     ok: true,
     message: `Sold ${qty} ${comm.unitLabel}(s) of ${comm.name} for ${formatCents(revenue)} (${profit >= 0 ? 'net +' : 'net '}${formatCents(profit)}).`,
     profitCents: profit,
+    handlingMinutes,
   };
 }
 
 /**
- * Bank deposit / withdrawal (strictly balanced between player_cash and player_bank).
+ * Bank deposit / withdrawal (strictly conserved internal transfer).
  */
 export function transferBankFunds(
   state: WorldState,
@@ -329,7 +626,7 @@ export function transferBankFunds(
   const source = direction === 'deposit' ? 'player_cash' : 'player_bank';
   const dest = direction === 'deposit' ? 'player_bank' : 'player_cash';
 
-  const res = recordTransaction(state, {
+  const res = executeTransfer(state, {
     sourceAccount: source,
     destinationAccount: dest,
     amountCents: amt,
@@ -339,7 +636,7 @@ export function transferBankFunds(
     description: direction === 'deposit' ? 'Cash deposit into bank account' : 'Cash withdrawal from bank account',
   });
 
-  if (!res.ok) return { ok: false, message: res.error ?? 'Transfer failed.' };
+  if (!res.ok) return { ok: false, message: res.reason ?? 'Transfer failed.' };
   return {
     ok: true,
     message:
@@ -350,7 +647,7 @@ export function transferBankFunds(
 }
 
 /**
- * Apply for a legitimate job at a property with a job opening.
+ * Apply for a legitimate job at an open property with a job opening.
  */
 export function acceptEmployment(
   state: WorldState,
@@ -362,6 +659,9 @@ export function acceptEmployment(
   const prop = state.properties[propertyId];
   if (!prop || !prop.jobOpening) {
     return { ok: false, message: 'No job opening at this location.' };
+  }
+  if (prop.businessId && state.businesses[prop.businessId] && !state.businesses[prop.businessId].isOpen) {
+    return { ok: false, message: `${prop.name} is closed and no longer hiring.` };
   }
   const job = prop.jobOpening;
   state.player.employment = {
@@ -381,7 +681,8 @@ export function acceptEmployment(
 }
 
 /**
- * Complete a work shift: pays exact wage, consumes real time & fatigue, builds skill with diminishing returns.
+ * Complete a work shift: paid from actual employer business/entity account (or external labor market
+ * for non-business civic/firm employers), consumes real time & fatigue, builds skill.
  */
 export function workCurrentShift(state: WorldState): {
   ok: boolean;
@@ -401,16 +702,38 @@ export function workCurrentShift(state: WorldState): {
   }
 
   const prop = state.properties[emp.propertyId];
+  const linkedBiz = prop?.businessId ? state.businesses[prop.businessId] : null;
+  if (linkedBiz && !linkedBiz.isOpen) {
+    state.player.employment = null;
+    return {
+      ok: false,
+      message: `${linkedBiz.name} has closed permanently. You must find new employment.`,
+      hoursWorked: 0,
+      wageCents: 0,
+    };
+  }
+
   const enduranceFactor = 1 - Math.min(0.35, state.player.skills.endurance.value / 260);
   const actualFatigue = Math.max(10, Math.round(emp.fatigueCost * enduranceFactor));
 
-  // Modest productivity bonus from primary skill (integer cents)
   const skillVal = state.player.skills[emp.primarySkill]?.value ?? 10;
   const skillBonusCents = Math.round((emp.shiftWageCents * Math.min(25, Math.floor(skillVal / 4))) / 100);
   const totalWage = ensureIntCents(emp.shiftWageCents + skillBonusCents);
 
-  recordTransaction(state, {
-    sourceAccount: 'system_employer',
+  // Pay from actual employer business/org/NPC account if funded; otherwise explicit external_labor_market
+  let payerAccount: FinancialAccountId = 'external_labor_market';
+  if (linkedBiz && linkedBiz.operatingFundsCents >= totalWage) {
+    payerAccount = `biz:${linkedBiz.id}`;
+  } else if (prop?.ownerId && prop.ownerId.startsWith('org_')) {
+    const org = state.organizations[prop.ownerId];
+    if (org && org.treasuryCents >= totalWage) payerAccount = `org:${org.id}`;
+  } else if (prop?.ownerId && prop.ownerId.startsWith('npc_')) {
+    const npc = state.npcs[prop.ownerId];
+    if (npc && npc.cashCents >= totalWage) payerAccount = `npc:${npc.id}`;
+  }
+
+  const tx = executeTransfer(state, {
+    sourceAccount: payerAccount,
     destinationAccount: 'player_cash',
     amountCents: totalWage,
     category: 'employment',
@@ -418,6 +741,9 @@ export function workCurrentShift(state: WorldState): {
     associatedEntityName: prop?.name ?? 'Employer',
     description: `${emp.title} shift wages (${emp.shiftHours}h)`,
   });
+  if (!tx.ok) {
+    return { ok: false, message: tx.reason ?? 'Employer could not meet payroll today.', hoursWorked: 0, wageCents: 0 };
+  }
 
   emp.shiftsCompleted += 1;
   state.player.fatigue = Math.min(100, state.player.fatigue + actualFatigue);
@@ -427,7 +753,6 @@ export function workCurrentShift(state: WorldState): {
   awardSkillExperience(state, emp.primarySkill, 2.2);
   awardSkillExperience(state, 'discipline', 1.0);
 
-  // Employer remembers reliable worker
   const boss = state.npcs[emp.employerNpcId];
   if (boss) {
     boss.knownByPlayer = true;
@@ -449,7 +774,7 @@ export function workCurrentShift(state: WorldState): {
 }
 
 /**
- * Purchase a property (and any linked business) from cash + bank funds.
+ * Purchase a property (and any linked business), crediting the actual seller account.
  */
 export function purchaseProperty(
   state: WorldState,
@@ -473,43 +798,79 @@ export function purchaseProperty(
     };
   }
 
-  // Pull from bank first, then cash
+  const previousOwnerId = prop.ownerId;
+  const sellerAccount = resolveOwnerAccountId(state, previousOwnerId, 'external_landlords');
+
   const fromBank = Math.min(state.accounts.player_bank, price);
   const fromCash = price - fromBank;
 
   if (fromBank > 0) {
-    recordTransaction(state, {
+    const res = executeTransfer(state, {
       sourceAccount: 'player_bank',
-      destinationAccount: 'system_economy',
+      destinationAccount: sellerAccount,
       amountCents: fromBank,
       category: 'property_purchase',
       associatedEntityId: prop.id,
       associatedEntityName: prop.name,
-      description: `Deed closing payment (bank) for ${prop.name}`,
+      description: `Deed closing payment (bank) for ${prop.name} to ${prop.ownerName}`,
     });
+    if (!res.ok) return { ok: false, message: res.reason ?? 'Bank closing failed.' };
   }
   if (fromCash > 0) {
-    recordTransaction(state, {
+    const res = executeTransfer(state, {
       sourceAccount: 'player_cash',
-      destinationAccount: 'system_economy',
+      destinationAccount: sellerAccount,
       amountCents: fromCash,
       category: 'property_purchase',
       associatedEntityId: prop.id,
       associatedEntityName: prop.name,
-      description: `Deed closing payment (cash) for ${prop.name}`,
+      description: `Deed closing payment (cash) for ${prop.name} to ${prop.ownerName}`,
     });
+    if (!res.ok) return { ok: false, message: res.reason ?? 'Cash closing failed.' };
   }
 
   prop.ownerId = 'player';
   prop.ownerName = `${state.player.firstName} ${state.player.lastName}`;
   prop.forSale = false;
+  prop.occupancyPct = Math.max(prop.occupancyPct, 80);
 
   if (prop.businessId && state.businesses[prop.businessId]) {
     const biz = state.businesses[prop.businessId];
+    // Settle prior owner's residual operating cash cleanly with zero money creation/destruction
+    if (biz.operatingFundsCents > 0) {
+      executeTransfer(state, {
+        sourceAccount: `biz:${biz.id}`,
+        destinationAccount: sellerAccount,
+        amountCents: biz.operatingFundsCents,
+        category: 'business_owner_draw',
+        associatedEntityId: biz.id,
+        associatedEntityName: biz.name,
+        description: `Prior owner final operating cash settlement for ${biz.name}`,
+        recordInPlayerLedger: false,
+      });
+    } else if (biz.operatingFundsCents < 0) {
+      executeTransfer(state, {
+        sourceAccount: 'external_consumer_sector',
+        destinationAccount: `biz:${biz.id}`,
+        amountCents: Math.abs(biz.operatingFundsCents),
+        category: 'business_capital_contribution',
+        associatedEntityId: biz.id,
+        associatedEntityName: biz.name,
+        description: `Escrow clearance of prior owner deficit on ${biz.name}`,
+        recordInPlayerLedger: false,
+      });
+    }
+
     biz.ownerId = 'player';
     biz.isOpen = true;
+    biz.closureStatus = 'open';
+    biz.closedDay = null;
+    biz.consecutiveInsolventDays = 0;
     biz.inputStock = Math.max(biz.inputStock, 4);
-    biz.operatingFundsCents = 0;
+    // Player now holds the deed: commercial building carry/tax paid to municipal tax rather than landlord rent
+    biz.landlordAccountId = 'external_municipal_court';
+    biz.dailyRentCents = Math.round(prop.dailyRentCents * 0.25);
+    syncPlayerBusinessFundsAccount(state);
   }
 
   state.player.publicReputation = Math.min(100, state.player.publicReputation + 8);
@@ -529,7 +890,51 @@ export function purchaseProperty(
 }
 
 /**
- * Restock a player-owned business directly from player inventory OR by purchasing supplies at market price.
+ * Explicit owner capital contribution from player cash/bank into a specific player business.
+ */
+export function contributeBusinessCapital(
+  state: WorldState,
+  businessId: string,
+  amountCents: number,
+  source: 'player_cash' | 'player_bank' = 'player_cash'
+): { ok: boolean; message: string } {
+  const biz = state.businesses[businessId];
+  if (!biz || biz.ownerId !== 'player') {
+    return { ok: false, message: 'You do not own this business.' };
+  }
+  const amt = ensureIntCents(amountCents);
+  if (amt <= 0) return { ok: false, message: 'Enter a positive amount.' };
+
+  const res = executeTransfer(state, {
+    sourceAccount: source,
+    destinationAccount: `biz:${biz.id}`,
+    amountCents: amt,
+    category: 'business_capital_contribution',
+    associatedEntityId: biz.id,
+    associatedEntityName: biz.name,
+    description: `Owner capital contribution to ${biz.name}`,
+  });
+  if (!res.ok) return { ok: false, message: res.reason ?? 'Insufficient personal funds.' };
+
+  // Re-opening a closed business requires positive working capital
+  if (!biz.isOpen && biz.operatingFundsCents >= biz.dailyPayrollCents + biz.dailyMaintenanceCents) {
+    biz.isOpen = true;
+    biz.closureStatus = 'open';
+    biz.consecutiveInsolventDays = 0;
+    const prop = state.properties[biz.propertyId];
+    if (prop) prop.occupancyPct = 75;
+  }
+
+  return {
+    ok: true,
+    message: `Contributed ${formatCents(amt)} to ${biz.name} operating funds.`,
+  };
+}
+
+/**
+ * Restock a player-owned business from player inventory OR by purchasing finite market stock.
+ * Uses business operating funds first; if short and player has personal cash, performs an explicit
+ * logged capital contribution before paying the market exchange (never silent personal spending).
  */
 export function restockPlayerBusiness(
   state: WorldState,
@@ -540,6 +945,9 @@ export function restockPlayerBusiness(
   const biz = state.businesses[businessId];
   if (!biz || biz.ownerId !== 'player') {
     return { ok: false, message: 'You do not own this business.' };
+  }
+  if (!biz.isOpen) {
+    return { ok: false, message: `${biz.name} is closed. Contribute working capital to reopen first.` };
   }
   const qty = Math.floor(units);
   if (qty <= 0) return { ok: false, message: 'Select at least 1 unit.' };
@@ -553,7 +961,6 @@ export function restockPlayerBusiness(
   if (!comm) return { ok: false, message: 'Supply commodity missing.' };
 
   if (!useMarketCash) {
-    // Transfer from player inventory
     const owned = state.inventory
       .filter((l) => l.commodityId === biz.inputCommodityId)
       .reduce((s, l) => s + l.quantity, 0);
@@ -575,25 +982,53 @@ export function restockPlayerBusiness(
     return { ok: true, message: `Transferred ${qty} ${comm.unitLabel}(s) of ${comm.name} to ${biz.name}.` };
   }
 
-  // Buy directly from market using cash or business funds
-  const totalCost = ensureIntCents(qty * comm.currentPriceCents);
-  const source =
-    state.accounts.player_business_funds >= totalCost ? 'player_business_funds' : 'player_cash';
+  // Enforce finite market supply
+  if (qty > comm.availableSupply) {
+    comm.attemptedDemand = (comm.attemptedDemand ?? 0) + qty;
+    return {
+      ok: false,
+      message: `Market only has ${comm.availableSupply} ${comm.unitLabel}(s) of ${comm.name} in stock.`,
+    };
+  }
 
-  const tx = recordTransaction(state, {
-    sourceAccount: source,
-    destinationAccount: 'system_economy',
+  const askPrice = getMarketSellQuoteCents(state, comm.id);
+  const totalCost = ensureIntCents(qty * askPrice);
+
+  if (biz.operatingFundsCents < totalCost) {
+    const shortfall = totalCost - Math.max(0, biz.operatingFundsCents);
+    if (state.accounts.player_cash < shortfall) {
+      return {
+        ok: false,
+        message: `Insufficient business & cash funds (need ${formatCents(totalCost)}).`,
+      };
+    }
+    // Explicit capital contribution from owner cash into business account
+    const capRes = executeTransfer(state, {
+      sourceAccount: 'player_cash',
+      destinationAccount: `biz:${biz.id}`,
+      amountCents: shortfall,
+      category: 'business_capital_contribution',
+      associatedEntityId: biz.id,
+      associatedEntityName: biz.name,
+      description: `Owner capital contribution for ${biz.name} restock`,
+    });
+    if (!capRes.ok) return { ok: false, message: capRes.reason ?? 'Capital transfer failed.' };
+  }
+
+  const tx = executeTransfer(state, {
+    sourceAccount: `biz:${biz.id}`,
+    destinationAccount: `market:${comm.id}`,
     amountCents: totalCost,
-    category: 'business_expense',
+    category: 'business_restock',
     associatedEntityId: biz.id,
     associatedEntityName: biz.name,
     description: `Restocked ${qty} ${comm.unitLabel}(s) of ${comm.name} for ${biz.name}`,
   });
-  if (!tx.ok) return { ok: false, message: tx.error ?? 'Insufficient funds to restock.' };
+  if (!tx.ok) return { ok: false, message: tx.reason ?? 'Insufficient business funds to restock.' };
 
   biz.inputStock += qty;
-  comm.availableSupply = Math.max(10, comm.availableSupply - qty);
-  comm.currentDemand = Math.min(360, comm.currentDemand + qty);
+  comm.availableSupply = Math.max(0, comm.availableSupply - qty);
+  comm.recentDemand = (comm.recentDemand ?? 0) + qty;
   return {
     ok: true,
     message: `Restocked ${biz.name} with ${qty} ${comm.unitLabel}(s) of ${comm.name} for ${formatCents(totalCost)}.`,
@@ -601,61 +1036,93 @@ export function restockPlayerBusiness(
 }
 
 /**
- * Transfer profits from separate Business Funds into Player Cash or Bank.
+ * Transfer profits from separate Business Operating Funds into Player Cash or Bank.
  */
 export function withdrawBusinessFunds(
   state: WorldState,
   amountCents: number,
-  destination: 'player_cash' | 'player_bank'
+  destination: 'player_cash' | 'player_bank',
+  businessId?: string
 ): { ok: boolean; message: string } {
   const amt = ensureIntCents(amountCents);
   if (amt <= 0) return { ok: false, message: 'Enter a positive amount.' };
-  const tx = recordTransaction(state, {
-    sourceAccount: 'player_business_funds',
+
+  const targetBiz = businessId
+    ? state.businesses[businessId]
+    : Object.values(state.businesses)
+        .filter((b) => b.ownerId === 'player' && b.operatingFundsCents > 0)
+        .sort((a, b) => b.operatingFundsCents - a.operatingFundsCents)[0];
+
+  if (!targetBiz || targetBiz.ownerId !== 'player') {
+    return { ok: false, message: 'No funded player-owned business available for withdrawal.' };
+  }
+
+  const tx = executeTransfer(state, {
+    sourceAccount: `biz:${targetBiz.id}`,
     destinationAccount: destination,
     amountCents: amt,
-    category: 'bank_transfer',
-    associatedEntityId: 'player_business_funds',
-    associatedEntityName: 'Business Operating Account',
-    description: `Owner draw from business funds to ${destination === 'player_cash' ? 'cash' : 'bank'}`,
+    category: 'business_owner_draw',
+    associatedEntityId: targetBiz.id,
+    associatedEntityName: targetBiz.name,
+    description: `Owner draw from ${targetBiz.name} to ${destination === 'player_cash' ? 'cash' : 'bank'}`,
   });
-  if (!tx.ok) return { ok: false, message: tx.error ?? 'Unable to transfer funds.' };
-  return { ok: true, message: `Transferred ${formatCents(amt)} from Business Funds.` };
+  if (!tx.ok) return { ok: false, message: tx.reason ?? 'Unable to transfer funds.' };
+  return { ok: true, message: `Transferred ${formatCents(amt)} from ${targetBiz.name} operating funds.` };
 }
 
 /**
- * Repay an active player debt (partial or full).
+ * Repay an active player debt (partial or full), crediting the actual creditor account.
  */
 export function repayDebt(
   state: WorldState,
   debtId: string,
   amountCents: number
 ): { ok: boolean; message: string } {
-  const debt = state.debts.find((d) => d.id === debtId && d.status === 'active');
+  const debt = state.debts.find(
+    (d) => d.id === debtId && (d.status === 'active' || d.status === 'defaulted')
+  );
   if (!debt) return { ok: false, message: 'Active debt not found.' };
 
   const pay = Math.min(debt.remainingCents, ensureIntCents(amountCents));
   if (pay <= 0) return { ok: false, message: 'Payment must be positive.' };
 
-  const tx = recordTransaction(state, {
+  const creditorAccount = resolveOwnerAccountId(
+    state,
+    debt.creditorId,
+    debt.obligationType === 'rent_arrears' || debt.obligationType === 'business_rent'
+      ? 'external_landlords'
+      : 'external_wholesale_producers'
+  );
+
+  const tx = executeTransfer(state, {
     sourceAccount: 'player_cash',
-    destinationAccount: 'system_economy',
+    destinationAccount: creditorAccount,
     amountCents: pay,
     category: 'debt_repayment',
     associatedEntityId: debt.creditorId,
     associatedEntityName: debt.creditorName,
+    contractOrEventId: debt.contractOrLeaseId ?? debt.id,
     description: `Debt repayment to ${debt.creditorName}`,
   });
-  if (!tx.ok) return { ok: false, message: tx.error ?? 'Insufficient cash on hand.' };
+  if (!tx.ok) return { ok: false, message: tx.reason ?? 'Insufficient cash on hand.' };
 
   debt.remainingCents = ensureIntCents(debt.remainingCents - pay);
-  state.accounts.player_debts = Math.max(0, ensureIntCents(state.accounts.player_debts - pay));
+  debt.paymentsReceivedCents = ensureIntCents((debt.paymentsReceivedCents ?? 0) + pay);
 
   if (debt.remainingCents <= 0) {
     debt.status = 'paid';
+    debt.enforcementStage = 'current';
+    if (debt.obligationType === 'rent_arrears') {
+      state.player.missedRentDays = 0;
+      if (state.pendingDecisions) {
+        for (const pd of state.pendingDecisions) {
+          if (pd.category === 'housing_eviction') pd.resolved = true;
+        }
+      }
+    }
   }
+  reconcilePlayerDebtAccount(state);
 
-  // Creditor remembers punctual payment
   const creditor = state.npcs[debt.creditorId];
   if (creditor) {
     creditor.relationshipToPlayer.trust = Math.min(100, creditor.relationshipToPlayer.trust + 10);
@@ -719,9 +1186,9 @@ export function buyPossession(
   const fromBank = price - fromCash;
 
   if (fromCash > 0) {
-    recordTransaction(state, {
+    executeTransfer(state, {
       sourceAccount: 'player_cash',
-      destinationAccount: 'system_economy',
+      destinationAccount: 'external_retail_dealers',
       amountCents: fromCash,
       category: 'possession_purchase',
       associatedEntityId: item.id,
@@ -730,9 +1197,9 @@ export function buyPossession(
     });
   }
   if (fromBank > 0) {
-    recordTransaction(state, {
+    executeTransfer(state, {
       sourceAccount: 'player_bank',
-      destinationAccount: 'system_economy',
+      destinationAccount: 'external_retail_dealers',
       amountCents: fromBank,
       category: 'possession_purchase',
       associatedEntityId: item.id,
@@ -781,7 +1248,142 @@ export function buyPossession(
 }
 
 /**
- * Pay weekly family kick-up tribute (for Associates and above).
+ * Liquidate an owned possession to Chicago dealers for immediate recovery cash.
+ */
+export function sellPossession(
+  state: WorldState,
+  possessionId: string
+): { ok: boolean; message: string; saleValueCents?: number } {
+  if (state.prison.isImprisoned) {
+    return { ok: false, message: 'Cannot sell personal possessions while imprisoned.' };
+  }
+  const idx = state.player.possessions.findIndex((p) => p.id === possessionId);
+  if (idx === -1) return { ok: false, message: 'Possession not found.' };
+
+  const item = state.player.possessions[idx];
+  const storage = getPlayerStorageSummary(state);
+  if (item.storageBonusUnits > 0 && storage.maxUnits - item.storageBonusUnits < storage.usedUnits) {
+    return {
+      ok: false,
+      message: `Unload ${storage.usedUnits - (storage.maxUnits - item.storageBonusUnits)} storage unit(s) of inventory before selling ${item.name}.`,
+    };
+  }
+
+  const resaleRate = 0.55 + (item.condition / 100) * 0.22; // 55%..77% based on condition
+  const resaleCents = Math.max(1000, ensureIntCents(item.purchaseValueCents * resaleRate));
+
+  const tx = executeTransfer(state, {
+    sourceAccount: 'external_retail_dealers',
+    destinationAccount: 'player_cash',
+    amountCents: resaleCents,
+    category: 'possession_sale',
+    associatedEntityId: item.id,
+    associatedEntityName: item.name,
+    description: `Sold ${item.name} to Chicago estate & auto dealer`,
+  });
+  if (!tx.ok) return { ok: false, message: tx.reason ?? 'Dealer sale failed.' };
+
+  state.player.possessions.splice(idx, 1);
+  return {
+    ok: true,
+    message: `Sold ${item.name} for ${formatCents(resaleCents)} cash.`,
+    saleValueCents: resaleCents,
+  };
+}
+
+/**
+ * Switch player residential housing tier (recovery downsize to Boarding Room or upgrade back to Walk-Up / Flat).
+ */
+export function changeHousingTier(
+  state: WorldState,
+  targetTier: HousingTierId
+): { ok: boolean; message: string } {
+  if (state.prison.isImprisoned) {
+    return { ok: false, message: 'Cannot change housing leases while imprisoned.' };
+  }
+  const cfg = HOUSING_TIERS[targetTier];
+  if (!cfg) return { ok: false, message: 'Invalid housing tier.' };
+  if ((state.player.housingTier ?? 'walkup_apartment') === targetTier) {
+    return { ok: false, message: `You are already residing in a ${cfg.name}.` };
+  }
+
+  const storage = getPlayerStorageSummary(state);
+  const newMaxUnits = storage.maxUnits - state.player.baseStorageCapacity + cfg.storageCapacity;
+  if (newMaxUnits < storage.usedUnits) {
+    return {
+      ok: false,
+      message: `Clear ${storage.usedUnits - newMaxUnits} storage unit(s) of inventory before downsizing to ${cfg.name}.`,
+    };
+  }
+
+  // Require clearing defaulted/terminated landlord arrears before leasing a higher-tier apartment
+  if (targetTier !== 'boarding_room') {
+    const overdueRent = state.debts.find(
+      (d) =>
+        d.debtorId === 'player' &&
+        d.obligationType === 'rent_arrears' &&
+        d.status !== 'paid' &&
+        (d.enforcementStage === 'terminated' || d.status === 'defaulted')
+    );
+    if (overdueRent && overdueRent.remainingCents > 0) {
+      return {
+        ok: false,
+        message: `Settle your terminated landlord arrears (${formatCents(overdueRent.remainingCents)}) before signing a new apartment lease.`,
+      };
+    }
+  }
+
+  if (cfg.securityDepositCents > 0) {
+    const tx = executeTransfer(state, {
+      sourceAccount: 'player_cash',
+      destinationAccount: 'external_landlords',
+      amountCents: cfg.securityDepositCents,
+      category: 'rent',
+      associatedEntityId: state.player.residencePropertyId,
+      associatedEntityName: 'Kowalczyk Realty',
+      description: `Lease security deposit for ${cfg.name}`,
+    });
+    if (!tx.ok) {
+      return {
+        ok: false,
+        message: `Need ${formatCents(cfg.securityDepositCents)} cash for lease deposit.`,
+      };
+    }
+  }
+
+  const homeHood = state.neighborhoods[state.player.homeNeighborhoodId];
+  const baseHoodRent = homeHood?.rentLevelCents ?? GAME_CONFIG.apartmentDailyRentBaseCents;
+  const newDailyRent =
+    cfg.fixedDailyRentCents !== null
+      ? cfg.fixedDailyRentCents
+      : ensureIntCents(baseHoodRent + cfg.rentOffsetCents);
+
+  state.player.housingTier = targetTier;
+  state.player.dailyRentCents = newDailyRent;
+  state.player.baseStorageCapacity = cfg.storageCapacity;
+
+  const resProp = state.properties[state.player.residencePropertyId];
+  if (resProp) {
+    resProp.name = cfg.name;
+    resProp.dailyRentCents = newDailyRent;
+    resProp.occupancyPct = 100;
+    resProp.description = cfg.description;
+  }
+
+  if (targetTier === 'boarding_room' && state.pendingDecisions) {
+    for (const pd of state.pendingDecisions) {
+      if (pd.category === 'housing_eviction') pd.resolved = true;
+    }
+  }
+
+  return {
+    ok: true,
+    message: `Moved into ${cfg.name} (${formatCents(newDailyRent)}/day, ${cfg.storageCapacity} base storage units).`,
+  };
+}
+
+/**
+ * Pay weekly family kick-up tribute (for Associates and above) directly to org treasury.
  */
 export function payFamilyKickUp(
   state: WorldState,
@@ -802,24 +1404,22 @@ export function payFamilyKickUp(
   }
 
   const pay = Math.min(remaining, ensureIntCents(amountCents));
-  const tx = recordTransaction(state, {
+  const tx = executeTransfer(state, {
     sourceAccount: 'player_cash',
-    destinationAccount: 'system_organization',
+    destinationAccount: `org:${org.id}`,
     amountCents: pay,
     category: 'kick_up',
     associatedEntityId: org.id,
     associatedEntityName: org.name,
     description: `Weekly kick-up envelope to ${org.name}`,
   });
-  if (!tx.ok) return { ok: false, message: tx.error ?? 'Not enough cash on hand.' };
+  if (!tx.ok) return { ok: false, message: tx.reason ?? 'Not enough cash on hand.' };
 
   state.player.kickUpPaidThisWeekCents = ensureIntCents(
     state.player.kickUpPaidThisWeekCents + pay
   );
-  org.treasuryCents = ensureIntCents(org.treasuryCents + pay);
   state.player.streetReputation = Math.min(100, state.player.streetReputation + 2);
 
-  // Boss / Underboss appreciate reliable tribute
   const boss = state.npcs[org.bossNpcId];
   if (boss) {
     boss.relationshipToPlayer.trust = Math.min(100, boss.relationshipToPlayer.trust + 4);
@@ -845,7 +1445,10 @@ export function payFamilyKickUp(
 
 /**
  * Daily operational tick for all player-owned and NPC-owned businesses.
- * Consumes real input resources, pays payroll & maintenance, and computes real revenue.
+ * - Budget-aware & stock-target-aware restocking via market exchange accounts.
+ * - Deducts payroll, maintenance, AND dailyRentCents to actual landlord accounts.
+ * - Strictly separates business operating funds from owner personal cash (zero silent personal spending).
+ * - Enforces persistent insolvency & permanent business closure consequences.
  */
 export function processDailyBusinesses(
   state: WorldState,
@@ -860,25 +1463,50 @@ export function processDailyBusinesses(
     const hood = state.neighborhoods[biz.neighborhoodId];
     const cfg = BUSINESS_TYPE_CONFIGS[biz.businessType];
     const demandFactor = hood ? 0.55 + (hood.commercialDemand / 100) * 0.75 : 0.9;
-    const repFactor = 0.7 + (biz.reputation / 100) * 0.5;
+    const repFactor = 0.72 + (biz.reputation / 100) * 0.48;
     const skillFactor =
       biz.ownerId === 'player'
         ? 1 + state.player.skills.businessManagement.value / 250
         : 1.0;
 
-    // NPC businesses auto-restock if they can afford it
-    if (biz.ownerId !== 'player' && biz.inputStock < biz.inputUnitsPerDay) {
-      const comm = state.market[biz.inputCommodityId];
-      const buyQty = biz.inputUnitsPerDay * 2;
-      const cost = buyQty * comm.currentPriceCents;
-      if (biz.operatingFundsCents >= cost) {
-        biz.operatingFundsCents -= cost;
-        biz.inputStock += buyQty;
-        comm.availableSupply = Math.max(10, comm.availableSupply - buyQty);
-        comm.currentDemand = Math.min(360, comm.currentDemand + buyQty);
+    // 1. Budget-aware NPC business restocking from finite market stock
+    if (biz.ownerId !== 'player') {
+      const targetStock = Math.min(biz.storageCapacity, biz.inputUnitsPerDay * 3);
+      if (biz.inputStock < biz.inputUnitsPerDay * 2) {
+        const comm = state.market[biz.inputCommodityId];
+        const desiredQty = Math.max(0, targetStock - biz.inputStock);
+        const askPrice = getMarketSellQuoteCents(state, comm.id);
+        const dailyFixed = biz.dailyPayrollCents + biz.dailyMaintenanceCents + biz.dailyRentCents;
+        const spendable = Math.max(0, biz.operatingFundsCents - Math.round(dailyFixed * 0.4));
+        const maxAffordable = askPrice > 0 ? Math.floor(spendable / askPrice) : 0;
+        const actualBuyQty = Math.min(desiredQty, comm.availableSupply, maxAffordable);
+
+        if (actualBuyQty > 0) {
+          const cost = ensureIntCents(actualBuyQty * askPrice);
+          const restockTx = executeTransfer(state, {
+            sourceAccount: `biz:${biz.id}`,
+            destinationAccount: `market:${comm.id}`,
+            amountCents: cost,
+            category: 'business_restock',
+            associatedEntityId: biz.id,
+            associatedEntityName: biz.name,
+            description: `${biz.name} restocked ${actualBuyQty}x ${comm.name}`,
+            recordInPlayerLedger: false,
+          });
+          if (restockTx.ok) {
+            biz.inputStock += actualBuyQty;
+            comm.availableSupply = Math.max(0, comm.availableSupply - actualBuyQty);
+            comm.recentDemand = (comm.recentDemand ?? 0) + actualBuyQty;
+          }
+        }
+        const unmetQty = desiredQty - actualBuyQty;
+        if (unmetQty > 0) {
+          comm.attemptedDemand = (comm.attemptedDemand ?? 0) + unmetQty;
+        }
       }
     }
 
+    // 2. Daily production & customer revenue (explicitly from external_consumer_sector)
     const hasStock = biz.inputStock >= biz.inputUnitsPerDay;
     let revenue = 0;
 
@@ -891,7 +1519,6 @@ export function processDailyBusinesses(
       );
       biz.reputation = Math.min(100, biz.reputation + 1);
     } else {
-      // Supply shortage cuts output sharply and hurts reputation!
       biz.shortageDays += 1;
       revenue = ensureIntCents(cfg.baseDailyRevenuePerDemandCents * 0.2 * demandFactor);
       biz.reputation = Math.max(15, biz.reputation - 4);
@@ -910,73 +1537,177 @@ export function processDailyBusinesses(
       }
     }
 
-    const expenses = ensureIntCents(biz.dailyPayrollCents + biz.dailyMaintenanceCents);
-    const net = revenue - expenses;
+    if (revenue > 0) {
+      executeTransfer(state, {
+        sourceAccount: 'external_consumer_sector',
+        destinationAccount: `biz:${biz.id}`,
+        amountCents: revenue,
+        category: 'business_revenue',
+        associatedEntityId: biz.id,
+        associatedEntityName: biz.name,
+        description: `Daily sales revenue — ${biz.name}${hasStock ? '' : ' (shortage)'}`,
+      });
+    }
+
+    // 3. Daily expenses: Payroll + Maintenance + Daily Rent to real landlord!
+    const prop = state.properties[biz.propertyId];
+    const landlordAccount: FinancialAccountId =
+      biz.landlordAccountId ?? prop?.landlordAccountId ?? 'external_landlords';
+    const rentDue = ensureIntCents(biz.dailyRentCents);
+    const payrollDue = ensureIntCents(biz.dailyPayrollCents);
+    const maintDue = ensureIntCents(biz.dailyMaintenanceCents);
+    const totalExpenses = payrollDue + maintDue + rentDue;
+
+    let unpaidPayrollAndMaint = 0;
+    let unpaidRent = 0;
+    let rentActuallyPaid = 0;
+
+    // Pay payroll from business account ONLY (never auto-spend owner personal cash!)
+    const payPayroll = Math.min(Math.max(0, biz.operatingFundsCents), payrollDue);
+    if (payPayroll > 0) {
+      executeTransfer(state, {
+        sourceAccount: `biz:${biz.id}`,
+        destinationAccount: 'external_labor_market',
+        amountCents: payPayroll,
+        category: 'payroll',
+        associatedEntityId: biz.id,
+        associatedEntityName: biz.name,
+        description: `Daily staff payroll — ${biz.name}`,
+      });
+    }
+    unpaidPayrollAndMaint += payrollDue - payPayroll;
+
+    // Pay maintenance
+    const payMaint = Math.min(Math.max(0, biz.operatingFundsCents), maintDue);
+    if (payMaint > 0) {
+      executeTransfer(state, {
+        sourceAccount: `biz:${biz.id}`,
+        destinationAccount: 'external_wholesale_producers',
+        amountCents: payMaint,
+        category: 'business_expense',
+        associatedEntityId: biz.id,
+        associatedEntityName: biz.name,
+        description: `Daily utilities & maintenance — ${biz.name}`,
+      });
+    }
+    unpaidPayrollAndMaint += maintDue - payMaint;
+
+    // Pay daily rent to actual landlord account (org:*, npc:*, player_cash, or external_landlords)
+    if (rentDue > 0) {
+      const payRent = Math.min(Math.max(0, biz.operatingFundsCents), rentDue);
+      if (payRent > 0) {
+        executeTransfer(state, {
+          sourceAccount: `biz:${biz.id}`,
+          destinationAccount: landlordAccount,
+          amountCents: payRent,
+          category: 'business_rent',
+          associatedEntityId: biz.id,
+          associatedEntityName: biz.name,
+          description: `Daily commercial rent/carry — ${biz.name}`,
+        });
+        rentActuallyPaid = payRent;
+      }
+      unpaidRent = rentDue - payRent;
+    }
+
+    const net = revenue - totalExpenses;
     biz.lastDailyRevenueCents = revenue;
+    biz.lastDailyRentPaidCents = rentActuallyPaid;
     biz.lastDailyProfitCents = net;
     biz.totalLifetimeProfitCents = ensureIntCents(biz.totalLifetimeProfitCents + net);
 
-    if (biz.ownerId === 'player') {
-      playerRevenueCents += revenue;
-      playerPayrollCents += biz.dailyPayrollCents;
-      playerProfitCents += net;
+    const shortfallToday = unpaidPayrollAndMaint + unpaidRent;
+    if (shortfallToday > 0) {
+      biz.consecutiveInsolventDays = (biz.consecutiveInsolventDays ?? 0) + 1;
+      biz.reputation = Math.max(10, biz.reputation - 6);
 
-      if (revenue > 0) {
-        recordTransaction(state, {
-          sourceAccount: 'system_economy',
-          destinationAccount: 'player_business_funds',
-          amountCents: revenue,
-          category: 'business_revenue',
-          associatedEntityId: biz.id,
-          associatedEntityName: biz.name,
-          description: `Daily sales revenue — ${biz.name}${hasStock ? '' : ' (shortage)'}`,
-        });
-      }
-
-      // Pay payroll & maintenance from business funds, falling back to cash or creating debt if bankrupt
-      const paySource =
-        state.accounts.player_business_funds >= expenses
-          ? 'player_business_funds'
-          : state.accounts.player_cash >= expenses
-            ? 'player_cash'
-            : null;
-
-      if (paySource) {
-        recordTransaction(state, {
-          sourceAccount: paySource,
-          destinationAccount: 'system_economy',
-          amountCents: expenses,
-          category: 'payroll',
-          associatedEntityId: biz.id,
-          associatedEntityName: biz.name,
-          description: `Daily payroll & maintenance — ${biz.name}`,
-        });
-      } else {
-        // Real financial failure consequence: unpaid payroll creates arrears debt & lowers reputation
-        state.debts.push({
-          id: `debt_payroll_${biz.id}_${state.day}`,
-          creditorId: 'system_economy',
-          creditorName: `${biz.name} Staff & Suppliers`,
-          debtorId: 'player',
-          debtorName: `${state.player.firstName} ${state.player.lastName}`,
-          principalCents: expenses,
-          remainingCents: expenses,
-          interestBpsWeekly: 500,
-          dueDay: state.day + 5,
-          reason: `Missed payroll & maintenance at ${biz.name}`,
-          missedPayments: 1,
-          status: 'active',
-        });
-        state.accounts.player_debts = ensureIntCents(state.accounts.player_debts + expenses);
-        biz.reputation = Math.max(10, biz.reputation - 8);
+      if (biz.ownerId === 'player') {
+        if (unpaidPayrollAndMaint > 0) {
+          recordOrConsolidateArrears(state, {
+            debtorId: 'player',
+            debtorName: `${state.player.firstName} ${state.player.lastName}`,
+            creditorId: 'external_labor_market',
+            creditorName: `${biz.name} Staff & Suppliers`,
+            obligationType: 'business_payroll',
+            contractOrLeaseId: `biz_payroll_${biz.id}`,
+            amountCents: unpaidPayrollAndMaint,
+            interestBpsWeekly: 450,
+            dueDay: state.day + 5,
+            reason: `Consolidated unpaid payroll & maintenance at ${biz.name}`,
+            termsSummary: 'Business operating arrears (4.5%/wk)',
+          });
+        }
+        if (unpaidRent > 0) {
+          recordOrConsolidateArrears(state, {
+            debtorId: 'player',
+            debtorName: `${state.player.firstName} ${state.player.lastName}`,
+            creditorId: landlordAccount,
+            creditorName: `${biz.name} Property Carry / Landlord`,
+            obligationType: 'business_rent',
+            contractOrLeaseId: `biz_rent_${biz.id}`,
+            amountCents: unpaidRent,
+            interestBpsWeekly: 400,
+            dueDay: state.day + 5,
+            reason: `Consolidated unpaid rent/carry at ${biz.name}`,
+            termsSummary: 'Commercial property arrears (4%/wk)',
+          });
+        }
       }
     } else {
-      biz.operatingFundsCents = ensureIntCents(biz.operatingFundsCents + net);
-      if (biz.operatingFundsCents < -50000) {
-        biz.isOpen = false;
+      biz.consecutiveInsolventDays = 0;
+    }
+
+    if (biz.ownerId === 'player') {
+      playerRevenueCents += revenue;
+      playerPayrollCents += payrollDue;
+      playerProfitCents += net;
+    }
+
+    // 4. Persistent business failure & closure consequences
+    if (
+      (biz.consecutiveInsolventDays ?? 0) >= GAME_CONFIG.businessInsolvencyClosureDays ||
+      biz.operatingFundsCents <= GAME_CONFIG.businessInsolvencyFloorCents
+    ) {
+      biz.isOpen = false;
+      biz.closureStatus = 'insolvent_closed';
+      biz.closedDay = state.day;
+
+      if (prop) {
+        prop.occupancyPct = 0;
+        prop.jobOpening = null;
+        prop.activeOffer = null;
+      }
+
+      // Lay off player if employed at this failed business
+      if (state.player.employment?.propertyId === biz.propertyId) {
+        state.player.employment = null;
+        state.notifications.unshift({
+          id: `notif_layoff_${biz.id}_${state.day}`,
+          day: state.day,
+          timeLabel: '9:00 AM',
+          sender: biz.name,
+          subject: 'Business Closed — Employment Terminated',
+          body: `${biz.name} shuttered due to insolvency. Your position has been eliminated and you will need to find new work.`,
+          category: 'financial',
+          read: false,
+          urgent: true,
+        });
+      } else if (biz.ownerId === 'player') {
+        state.notifications.unshift({
+          id: `notif_biz_closed_${biz.id}_${state.day}`,
+          day: state.day,
+          timeLabel: '9:00 AM',
+          sender: biz.name,
+          subject: 'Business Shuttered Due to Insolvency',
+          body: `${biz.name} closed after ${biz.consecutiveInsolventDays} consecutive insolvent days. Any unpaid arrears remain on your ledger. Contribute working capital to reopen.`,
+          category: 'business',
+          read: false,
+          urgent: true,
+        });
       }
     }
   }
 
+  syncPlayerBusinessFundsAccount(state);
   return { playerProfitCents, playerPayrollCents, playerRevenueCents };
 }

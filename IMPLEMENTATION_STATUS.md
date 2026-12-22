@@ -1,7 +1,7 @@
 # MADE — Alpha 0.1 Implementation Status
 
 **Setting:** Chicago, Illinois — 1986  
-**Current Build:** Alpha 0.1.1 (Save Schema `v2`, backwards-compatible with `v1` saves)  
+**Current Build:** Alpha 0.1.3 — Economic Integrity (Save Schema `v3`, non-destructively migrated from `v1` and `v2` saves)  
 **Platform Build:** Responsive Web Application (Portrait Mobile-First + Desktop Executive Desk)
 
 ---
@@ -11,43 +11,38 @@
 ### Stage 1 — Foundation & Visual Identity (Complete)
 - Vintage 1986 Chicago design system (dark leather `#24140F`, espresso `#160D0A`, burgundy `#651D20`, aged paper `#E7D2AB`, brass gold `#B99254`, lake blue `#34505B`, editorial serif + typewriter typography).
 - Title Screen (`NEW LIFE`, `CONTINUE`, `SETTINGS`), Character Creation dossier with 6 balanced backgrounds and 12 neighborhoods, persistent Top Header, 4-tab Brass Bottom Navigation (`CITY`, `LEDGER`, `PEOPLE`, `LIFE`), atomic `localStorage` persistence with backup recovery, and procedural Web Audio SFX.
-- Explicit **Local Development Profile** labeling with full JSON save export/import and `v1 -> v2` schema migration (`migrateWorldState`).
+- Explicit **Local Profile Only** labeling with full JSON save export/import and `v1/v2 -> v3` non-destructive schema migration (`migrateWorldState`).
 
 ### Stage 2 — Chicago World (Complete)
 - Custom illustrated interactive 1986 Chicago Street Atlas (Lake Michigan, Chicago River & bridges, 12 neighborhoods, 5 Italian-American families with dynamic territory influence overlays, pan/zoom/search/filters, non-overlapping interactive markers, and vintage Property Dossier sheets).
 - Deterministic seeded world generation (`Mulberry32`) with persistent NPCs, properties, businesses, and initial history.
 
-### Stage 3 — Playable Economic Loop (Complete)
-- Integer-cent double-entry accounting across separate accounts (`Cash on Hand`, `Bank Balance`, `Business Funds`, `Receivables`, `Outstanding Debts`).
-- Pre-confirmation financial forecasts matching midnight simulation ticks to the exact cent (apartment rent, daily living expenses, possession upkeep, due debts, and weekly kick-up).
-- 8 dynamic supply/demand commodities (`TargetPrice = BasePrice * clamp(DemandRatio^Elasticity, 0.4, 3.0)` with smoothing).
-- Legitimate employment shifts with diminishing-returns skills, physical storage limits, debt repayment, and 3 purchasable business types (Grocery Store, Freight Warehouse, Restaurant) that consume real inventory and pay daily payroll.
+### Stage 3 — Playable Economic Loop & Alpha 0.1.3 Economic Integrity (Complete & Reconciled)
+- **Central Transaction Engine (`src/core/money.ts`):** All money transfers route atomically through `executeTransfer()` using integer cents, explicit real accounts (`player_cash`, `player_bank`, `biz:*`, `npc:*`, `org:*`, `market:*`, `external_*`), `txId` idempotency (`processedTxIds`), and exact world-wide reconciliation (`reconciliationDifferenceCents === 0`).
+- **Unified Obligations Parity (`getUpcomingObligationsBreakdown`):** Identical itemized nightly forecasts across CityMap, Ledger, People, Life, Inbox, and midnight settlement to the exact cent.
+- **Realistic Commodity Market:** 8 commodities with calibrated dynamic supply/demand pricing (`0` days pinned at ceiling across 365-day multi-seed runs), separate Ask/Bid spreads (`+8.5%` / `-8.5%`), finite Exchange stock, finite buyer budgets, physical handling time (`20–35 min`), stale-offer validation, and pre-confirmation Trade Previews.
+- **Business Accounting & Insolvency:** Real daily rent paid to real landlords, strictly separated business operating accounts (`contributeBusinessCapital` / `withdrawBusinessFunds`), and persistent insolvency closures (`insolvent_closed`) with job/offer removal and player layoffs.
+- **Debt Consolidation & Recovery:** Recurring arrears consolidate into single structured accounts (`grace -> formal_notice -> final_warning -> evicted`), distinct loans remain separate, secured defaults repossess only pledged collateral, offline catch-up holds evictions in `PendingDecision`, and players recover legitimately via `sellPossession`, `changeHousingTier`, shifts, and partial debt repayments.
+- **Zero Production Cheats:** All public money/time/prison debug cheats removed completely from production UI.
 
-### Stage 4 — People, Intelligence & Organizations (Complete)
+### Stage 4 — People, Intelligence & Organizations (Core Complete; Deep Graph Deferred)
 - Persistent NPC profiles with 16 personality traits, directional relationships (descriptive labels only), episodic memories, and hierarchy access gating.
-- Reusable Negotiation Desk supporting wholesale trades, credit lines, and **debt due-date extensions** (`Accept / Counter / Request Credit / Walk Away`).
-- Autonomous daily NPC decision engine that shifts family territory influence dynamically over time.
+- Reusable Negotiation Desk supporting wholesale trades, credit lines, and **debt due-date extensions**.
+- Autonomous daily NPC decision engine with zero arbitrary money creation and active treasury management across all 5 families (including Moretti and Bellini).
 - Multi-tier family advancement (`Civilian -> Associate -> Soldier -> Caporegime`) grounded in street standing, sponsor trust, deal history, and sustained clean weekly kick-up weeks (`weeksPaidKickUp`).
 
-### Stage 5 — Consequences & Living World (Complete & Verified)
-- Heat-driven CPD investigations, warrants, **Cook County Bail Bonds (`postBail`)** with courtroom defense impact, defense counsel retainers, and Cook County trials.
-- Playable Cook County Penitentiary (Workshop, Library, Yard, Cafeteria, Visitation, Commissary, Parole Board) while outside Chicago continues uninterrupted.
-- *The Chicago Record* daily newspaper archive, envelope inbox, and *"WHILE YOU WERE AWAY"* offline progression summaries.
-- **Persistent World Succession (Principle #20):** Retiring or ending a character archives their life to the Chicago Hall of Records (`archivedCharacters`), releases their deeds back to the estate market, and lets a successor step into the same ongoing Day, neighborhoods, families, markets, and newspapers without resetting Chicago.
+### Stage 5 — Consequences & Living World (Core Complete; Expansion Deferred)
+- Heat-driven CPD investigations, warrants, **Cook County Bail Bonds (`postBail`)**, defense counsel retainers, and Cook County trials.
+- Playable Cook County Penitentiary routines while outside Chicago continues uninterrupted.
+- *The Chicago Record* daily newspaper archive, envelope inbox, *"WHILE YOU WERE AWAY"* offline progression summaries with eviction protection, and **Persistent World Succession** (`archivedCharacters`).
 
-### Stage 6 — Expanded Life & Underground Operations (In Progress)
-- **Completed in Alpha 0.1.1:**
-  - **Neighborhood Contracts & Syndicate Assignments (`src/core/contracts.ts`):** NPCs issue grounded commodity delivery runs, wholesale marker collections, and legal/accounting audits tied to real inventory, fatigue, integer-cent payouts, `PromiseRecord` tracking, and broken-promise trust/memory penalties.
-  - **Chicago Dealers — Possessions & Vehicles (`POSSESSIONS_CATALOG` & `buyPossession`):** Purchasable clothing, storage lockers, vehicles (`1980 Oldsmobile Cutlass`, `1981 Ford Econoline Cargo Van`), and watches with real daily upkeep, civic/street standing effects, and live physical storage capacity expansion.
-  - **Caporegime Leadership Progression & Debt Extension Negotiations.**
-  - **Save Migration Pipeline (`v1 -> v2`)** ensuring uninterrupted continuity for existing saves.
-- **Remaining Stage 6 & Long-Term Roadmap:**
-  - Cloud account synchronization (optional Firebase Auth + Cloud Firestore) once configured in production.
-  - Expanded 300-NPC social graph, autonomous family wars/truces, romantic & family inheritance trees, and stock/municipal bond investments.
-  - Native Android / Jetpack Compose packaging.
+### Stage 6 — Expanded Life & Underground Operations (In Progress — Deferred Past Alpha 0.1.3)
+- **Completed:** Neighborhood Contracts & Promises (`src/core/contracts.ts`), Chicago Dealers Possessions & Vehicles (`buyPossession` / `sellPossession`), Housing Lease tiers (`changeHousingTier`), Caporegime tier, and `v1/v2 -> v3` save migration.
+- **Deferred to Future Milestones:** Deep NPC-to-NPC social graph, criminal rackets & Caporegime crew assignments, autonomous family wars/truces, deeper city-wide police/RICO & prison content, optional Cloud Sync, and Capacitor/native Android packaging.
 
 ---
 
 ## Automated Verification Coverage
-- **Unit Test Suite (`src/core/simulation.test.ts`):** 14 deterministic `node:test` suites covering seeded world generation, double-entry ledger & storage limits, exact forecast-to-tick parity, employment/businesses, NPC memory & negotiations, debt extensions, Caporegime promotion, bail bonds, neighborhood contracts & broken promises, prison routines, 30-day economic stability, `v1 -> v2` save migration, and persistent world succession.
-- **Type & Build Checks:** `tsc --noEmit` and Vite production build (`npm run build`) pass with zero errors.
+- **Unit & Integration Test Suite (`src/core/simulation.test.ts`):** **40 / 40 passing** deterministic `node:test` suites (14 retained regression tests + 26 Alpha 0.1.3 economic integrity tests).
+- **Multi-Seed Economic Stress Harness (`src/core/auditStressTest.ts`):** Verified across seeds `19861014`, `19860501`, `19861225` over `1, 7, 30, 90, 365` days + 14-day offline catch-up + 8-stage early-game playthrough — exact `$0.00` reconciliation difference at every checkpoint, `0` price-ceiling pinning days, flat `~160 KB` save size, and active treasuries across all 5 families.
+- **Build, Lint & Browser Verification:** `npm run build` (Vite), `tsc --noEmit`, and live Chromium inspection (`1440x900` desktop + `390x844` mobile) pass with zero errors. See `ALPHA_0_1_3_ECONOMY_REPORT.md` for complete data tables.

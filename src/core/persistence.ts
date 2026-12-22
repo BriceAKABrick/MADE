@@ -1,10 +1,21 @@
 /**
- * Persistent Local Storage & Atomic Backup Manager
+ * Persistent Local Storage, Non-Destructive Save Migration (v1/v2 -> v3) & Atomic Backup Manager
  * Explicitly reports Local Development Profile status — never fakes cloud sync or Google login.
  */
 
-import { GAME_CONFIG } from './config';
-import type { WorldState } from './types';
+import { COMMODITIES, GAME_CONFIG } from './config';
+import {
+  computeMarketQuotes,
+  computeTrackedWorldSupplyCents,
+  reconcilePlayerDebtAccount,
+  syncPlayerBusinessFundsAccount,
+} from './money';
+import type {
+  CommodityId,
+  DebtObligationType,
+  DebtRecord,
+  WorldState,
+} from './types';
 
 const PRIMARY_KEY = 'made_chicago_1986_save_v1';
 const BACKUP_KEY = 'made_chicago_1986_backup_v1';
@@ -30,23 +41,296 @@ function isValidWorldState(data: unknown): data is WorldState {
   );
 }
 
+function inferDebtObligationType(debt: DebtRecord): DebtObligationType {
+  if (debt.obligationType) return debt.obligationType;
+  const idLower = debt.id.toLowerCase();
+  const reasonLower = debt.reason.toLowerCase();
+  if (
+    idLower.startsWith('debt_rent_') ||
+    debt.creditorId === 'system_landlord' ||
+    reasonLower.includes('rent')
+  ) {
+    return 'rent_arrears';
+  }
+  if (
+    idLower.startsWith('debt_living_') ||
+    reasonLower.includes('living') ||
+    reasonLower.includes('upkeep')
+  ) {
+    return 'living_arrears';
+  }
+  if (idLower.startsWith('debt_payroll_') || reasonLower.includes('payroll')) {
+    return 'business_payroll';
+  }
+  if (reasonLower.includes('business rent')) {
+    return 'business_rent';
+  }
+  if (
+    idLower.startsWith('debt_trade_') ||
+    reasonLower.includes('wholesale') ||
+    reasonLower.includes('trade')
+  ) {
+    return 'trade_credit';
+  }
+  if (debt.collateralAssetId) {
+    return 'secured_loan';
+  }
+  return 'personal_loan';
+}
+
 /**
- * Safely migrates older Alpha 0.1 save files (v1 -> v2+) without losing any
- * financial accounts, NPC memories, properties, or world history.
+ * Safely migrates older Alpha 0.1 / 0.1.2 save files (v1/v2 -> v3) without losing any
+ * financial accounts, NPC memories, properties, vehicles, inventory, or world history.
+ * Consolidates legacy duplicate recurring rent/living/business debts while preserving exact
+ * total remaining cents, and initializes Alpha 0.1.3 economic flow tracking & market fields.
  */
 export function migrateWorldState(raw: WorldState): WorldState {
+  const cloned = JSON.parse(JSON.stringify(raw)) as WorldState;
+  const fromVersion = typeof cloned.saveVersion === 'number' ? cloned.saveVersion : 1;
+
   const migrated: WorldState = {
-    ...raw,
+    ...cloned,
     saveVersion: GAME_CONFIG.saveVersion,
-    contracts: Array.isArray(raw.contracts) ? raw.contracts : [],
-    promises: Array.isArray(raw.promises) ? raw.promises : [],
-    archivedCharacters: Array.isArray(raw.archivedCharacters) ? raw.archivedCharacters : [],
+    contracts: Array.isArray(cloned.contracts) ? cloned.contracts : [],
+    promises: Array.isArray(cloned.promises) ? cloned.promises : [],
+    archivedCharacters: Array.isArray(cloned.archivedCharacters) ? cloned.archivedCharacters : [],
+    pendingDecisions: Array.isArray(cloned.pendingDecisions) ? cloned.pendingDecisions : [],
     player: {
-      ...raw.player,
+      ...cloned.player,
       weeksPaidKickUp:
-        typeof raw.player.weeksPaidKickUp === 'number' ? raw.player.weeksPaidKickUp : 0,
+        typeof cloned.player.weeksPaidKickUp === 'number' ? cloned.player.weeksPaidKickUp : 0,
+      housingTier:
+        cloned.player.housingTier ??
+        (cloned.player.dailyRentCents <= GAME_CONFIG.boardingRoomDailyRentCents
+          ? 'boarding_room'
+          : 'walkup_apartment'),
+      evictedCount: typeof cloned.player.evictedCount === 'number' ? cloned.player.evictedCount : 0,
     },
   };
+
+  // 1. Backfill market liquidity, bid/ask spreads, budgets, and demand/supply counters
+  for (const cfg of COMMODITIES) {
+    const existing = migrated.market[cfg.id as CommodityId];
+    if (!existing) continue;
+    const quotes = computeMarketQuotes(existing.currentPriceCents);
+    existing.buyQuoteCents =
+      typeof existing.buyQuoteCents === 'number' && existing.buyQuoteCents > 0
+        ? existing.buyQuoteCents
+        : quotes.buyQuoteCents;
+    existing.sellQuoteCents =
+      typeof existing.sellQuoteCents === 'number' && existing.sellQuoteCents > existing.buyQuoteCents
+        ? existing.sellQuoteCents
+        : quotes.sellQuoteCents;
+    existing.normalStockTarget =
+      typeof existing.normalStockTarget === 'number' ? existing.normalStockTarget : cfg.normalStockTarget;
+    existing.replenishmentRate =
+      typeof existing.replenishmentRate === 'number' ? existing.replenishmentRate : cfg.replenishmentRate;
+    existing.storageCapacity =
+      typeof existing.storageCapacity === 'number' ? existing.storageCapacity : cfg.storageCapacity;
+    existing.purchasingBudgetCents =
+      typeof existing.purchasingBudgetCents === 'number'
+        ? existing.purchasingBudgetCents
+        : cfg.initialBudgetCents;
+    existing.targetBudgetCents =
+      typeof existing.targetBudgetCents === 'number'
+        ? existing.targetBudgetCents
+        : cfg.initialBudgetCents;
+    existing.locationNeighborhoodId =
+      existing.locationNeighborhoodId ?? cfg.locationNeighborhoodId;
+    existing.inventoryOwnerId = existing.inventoryOwnerId ?? `market:${cfg.id}`;
+    existing.recentDemand = typeof existing.recentDemand === 'number' ? existing.recentDemand : 0;
+    existing.attemptedDemand =
+      typeof existing.attemptedDemand === 'number' ? existing.attemptedDemand : 0;
+    existing.recentSupply = typeof existing.recentSupply === 'number' ? existing.recentSupply : 0;
+    existing.lastPriceUpdateDay =
+      typeof existing.lastPriceUpdateDay === 'number' ? existing.lastPriceUpdateDay : migrated.day;
+    existing.daysAtPriceLimit =
+      typeof existing.daysAtPriceLimit === 'number' ? existing.daysAtPriceLimit : 0;
+  }
+
+  // 2. Backfill properties landlordAccountId and offer version / counterparty metadata
+  for (const prop of Object.values(migrated.properties)) {
+    if (!prop.landlordAccountId) {
+      if (prop.ownerId === 'player') {
+        prop.landlordAccountId = 'external_municipal_court';
+      } else if (prop.ownerId.startsWith('org_') && migrated.organizations[prop.ownerId]) {
+        prop.landlordAccountId = `org:${prop.ownerId}`;
+      } else if (migrated.npcs[prop.ownerId]) {
+        prop.landlordAccountId = `npc:${prop.ownerId}`;
+      } else {
+        prop.landlordAccountId = 'external_landlords';
+      }
+    }
+
+    if (prop.activeOffer) {
+      if (typeof prop.activeOffer.offerVersion !== 'number') {
+        prop.activeOffer.offerVersion = 1;
+      }
+      if (!prop.activeOffer.counterpartyAccountId) {
+        const broker = migrated.npcs[prop.activeOffer.brokerNpcId];
+        if (broker?.organizationId && migrated.organizations[broker.organizationId]) {
+          prop.activeOffer.counterpartyAccountId = `org:${broker.organizationId}`;
+        } else if (broker) {
+          prop.activeOffer.counterpartyAccountId = `npc:${broker.id}`;
+        } else {
+          prop.activeOffer.counterpartyAccountId = `market:${prop.activeOffer.commodityId}`;
+        }
+      }
+    }
+  }
+
+  // 3. Backfill businesses landlordAccountId and closure metadata
+  for (const biz of Object.values(migrated.businesses)) {
+    const prop = migrated.properties[biz.propertyId];
+    if (!biz.landlordAccountId) {
+      if (biz.ownerId === 'player') {
+        biz.landlordAccountId = 'external_municipal_court';
+      } else if (prop?.landlordAccountId) {
+        biz.landlordAccountId = prop.landlordAccountId;
+      } else {
+        const hood = migrated.neighborhoods[biz.neighborhoodId];
+        biz.landlordAccountId =
+          hood?.controllingOrgId && migrated.organizations[hood.controllingOrgId]
+            ? `org:${hood.controllingOrgId}`
+            : 'external_landlords';
+      }
+    }
+    if (typeof biz.lastDailyRentPaidCents !== 'number') {
+      biz.lastDailyRentPaidCents = 0;
+    }
+    if (!biz.closureStatus) {
+      biz.closureStatus = biz.isOpen ? 'open' : 'insolvent_closed';
+    }
+    if (biz.closedDay === undefined) {
+      biz.closedDay = biz.isOpen ? null : migrated.day;
+    }
+    if (typeof biz.consecutiveInsolventDays !== 'number') {
+      biz.consecutiveInsolventDays = 0;
+    }
+  }
+
+  // 4. Consolidate legacy duplicate recurring debts (v1/v2 -> v3) while preserving exact total cents
+  const consolidatedDebts: DebtRecord[] = [];
+  const recurringGroups = new Map<string, DebtRecord>();
+
+  for (const rawDebt of migrated.debts) {
+    const obligationType = inferDebtObligationType(rawDebt);
+    const debtorId = rawDebt.debtorId ?? 'player';
+    const normalizedCreditorId =
+      obligationType === 'rent_arrears' && rawDebt.creditorId === 'system_landlord'
+        ? 'external_landlords'
+        : obligationType === 'living_arrears' && rawDebt.creditorId === 'system_landlord'
+          ? 'external_consumer_sector'
+          : rawDebt.creditorId;
+
+    const normalizedDebt: DebtRecord = {
+      ...rawDebt,
+      debtorId,
+      creditorId: normalizedCreditorId,
+      obligationType,
+      contractOrLeaseId:
+        rawDebt.contractOrLeaseId ??
+        (obligationType === 'rent_arrears'
+          ? migrated.player.residencePropertyId
+          : obligationType === 'living_arrears'
+            ? 'household_living'
+            : undefined),
+      accruedChargesCents:
+        typeof rawDebt.accruedChargesCents === 'number' ? rawDebt.accruedChargesCents : 0,
+      paymentsReceivedCents:
+        typeof rawDebt.paymentsReceivedCents === 'number' ? rawDebt.paymentsReceivedCents : 0,
+      missedPayments:
+        typeof rawDebt.missedPayments === 'number'
+          ? rawDebt.missedPayments
+          : rawDebt.status === 'active'
+            ? 1
+            : 0,
+      originalDueDay:
+        typeof rawDebt.originalDueDay === 'number' ? rawDebt.originalDueDay : rawDebt.dueDay,
+      mostRecentDueDay:
+        typeof rawDebt.mostRecentDueDay === 'number' ? rawDebt.mostRecentDueDay : rawDebt.dueDay,
+      enforcementStage: rawDebt.enforcementStage ?? 'current',
+      collateralAssetId: rawDebt.collateralAssetId ?? null,
+      termsSummary:
+        rawDebt.termsSummary ??
+        (obligationType === 'rent_arrears'
+          ? 'Consolidated Residential Lease Arrears'
+          : obligationType === 'living_arrears'
+            ? 'Consolidated Daily Living & Upkeep Arrears'
+            : obligationType === 'business_payroll' || obligationType === 'business_rent'
+              ? 'Consolidated Business Operating Arrears'
+              : 'Private Note'),
+    };
+
+    const isRecurringArrears =
+      normalizedDebt.status === 'active' &&
+      (obligationType === 'rent_arrears' ||
+        obligationType === 'living_arrears' ||
+        obligationType === 'business_rent' ||
+        obligationType === 'business_payroll');
+
+    if (!isRecurringArrears) {
+      consolidatedDebts.push(normalizedDebt);
+      continue;
+    }
+
+    const groupKey = `${debtorId}|${normalizedCreditorId}|${obligationType}|${normalizedDebt.contractOrLeaseId ?? ''}`;
+    const existing = recurringGroups.get(groupKey);
+    if (!existing) {
+      recurringGroups.set(groupKey, normalizedDebt);
+      consolidatedDebts.push(normalizedDebt);
+    } else {
+      existing.principalCents += normalizedDebt.principalCents;
+      existing.accruedChargesCents =
+        (existing.accruedChargesCents ?? 0) + (normalizedDebt.accruedChargesCents ?? 0);
+      existing.paymentsReceivedCents =
+        (existing.paymentsReceivedCents ?? 0) + (normalizedDebt.paymentsReceivedCents ?? 0);
+      existing.remainingCents += normalizedDebt.remainingCents;
+      existing.missedPayments += Math.max(1, normalizedDebt.missedPayments);
+      existing.originalDueDay = Math.min(
+        existing.originalDueDay ?? existing.dueDay,
+        normalizedDebt.originalDueDay ?? normalizedDebt.dueDay
+      );
+      existing.mostRecentDueDay = Math.max(
+        existing.mostRecentDueDay ?? existing.dueDay,
+        normalizedDebt.mostRecentDueDay ?? normalizedDebt.dueDay
+      );
+      existing.dueDay = Math.min(existing.dueDay, normalizedDebt.dueDay);
+
+      if (obligationType === 'rent_arrears') {
+        existing.creditorName = 'Residential Landlord';
+        existing.reason = `Consolidated Unpaid Rent (${existing.missedPayments} missed day(s))`;
+      } else if (obligationType === 'living_arrears') {
+        existing.reason = `Consolidated Daily Living & Upkeep Arrears (${existing.missedPayments} missed day(s))`;
+      } else {
+        existing.reason = `Consolidated Business Operating Arrears (${existing.missedPayments} missed day(s))`;
+      }
+    }
+  }
+
+  migrated.debts = consolidatedDebts;
+
+  // Sync derived account views cleanly
+  reconcilePlayerDebtAccount(migrated);
+  syncPlayerBusinessFundsAccount(migrated);
+
+  // 5. Initialize or repair economicFlowStats so migrated saves reconcile cleanly to $0.00
+  if (!migrated.economicFlowStats || fromVersion < 3) {
+    const supply = computeTrackedWorldSupplyCents(migrated);
+    migrated.economicFlowStats = {
+      openingTrackedSupplyCents: supply.totalCents,
+      externalInflowsCents: 0,
+      externalOutflowsCents: 0,
+      inflowsBySector: {},
+      outflowsBySector: {},
+      totalTransactionsCount: migrated.ledger.length,
+      rejectedTransactionsCount: 0,
+      processedTxIds: [],
+    };
+  } else if (!Array.isArray(migrated.economicFlowStats.processedTxIds)) {
+    migrated.economicFlowStats.processedTxIds = [];
+  }
+
   return migrated;
 }
 
@@ -59,7 +343,6 @@ export function saveWorldLocally(state: WorldState): { ok: boolean; error?: stri
     };
     const serialized = JSON.stringify(stamped);
 
-    // Keep previous primary snapshot as recovery backup before overwriting
     const existing = window.localStorage.getItem(PRIMARY_KEY);
     if (existing) {
       window.localStorage.setItem(BACKUP_KEY, existing);

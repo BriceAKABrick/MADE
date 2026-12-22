@@ -7,12 +7,14 @@ import type {
   BackgroundId,
   BusinessType,
   CommodityId,
+  HousingTierId,
   NeighborhoodId,
   SkillKey,
 } from './types';
 
 export const GAME_CONFIG = {
-  saveVersion: 2,
+  saveVersion: 3,
+  appVersionLabel: 'Alpha 0.1.3',
   startYear: 1986,
   startMonthIndex: 9, // October (0-indexed)
   startDayOfMonth: 14, // Tuesday, Oct 14, 1986
@@ -20,17 +22,76 @@ export const GAME_CONFIG = {
   defaultRealMinutesPerGameDay: 60, // 1 real hour = 1 in-game day (24 in-game mins per real min)
   maxOfflineCatchupDays: 14,
   basePlayerStorageUnits: 12,
-  apartmentDailyRentBaseCents: 3500, // $35/day (~$1,050/month or scaled daily)
+  apartmentDailyRentBaseCents: 3500, // $35/day base walk-up
+  boardingRoomDailyRentCents: 1600, // $16/day South Branch Boarding Room
   dailyLivingExpenseCents: 1800, // $18/day food & transit
   maxLedgerRecords: 400,
   maxSimLogRecords: 120,
   maxNewspaperArchive: 21,
+  maxProcessedTxIds: 600,
   bankDailyInterestBps: 1, // 0.01% daily
   defaultLoanInterestBpsWeekly: 800, // 8% weekly street credit
   heatDecayPerDay: 3,
   prisonGoodBehaviorPerRoutine: 4,
   prisonWorkshopWageCents: 1400, // $14 commissary wage per shift
+  tradeSameDistrictMinutes: 20,
+  tradeCrossDistrictMinutes: 35,
+  marketBidSpreadBps: 850, // Market buys from sellers at ~91.5% of mid price
+  marketAskSpreadBps: 850, // Market sells to buyers at ~108.5% of mid price
+  businessInsolvencyClosureDays: 5,
+  businessInsolvencyFloorCents: -50000, // -$500 hard insolvency closure
+  evictionSchedule: {
+    reminderDays: 2,
+    formalNoticeDays: 4,
+    paymentDemandDays: 6,
+    negotiationWindowDays: 8,
+    evictionDays: 10,
+  },
 } as const;
+
+export interface HousingTierConfig {
+  id: HousingTierId;
+  name: string;
+  description: string;
+  storageCapacity: number;
+  dailyStressDelta: number;
+  rentOffsetCents: number; // relative to neighborhood rent, except boarding_room uses fixed boardingRoomDailyRentCents
+  fixedDailyRentCents: number | null;
+  securityDepositCents: number;
+}
+
+export const HOUSING_TIERS: Record<HousingTierId, HousingTierConfig> = {
+  boarding_room: {
+    id: 'boarding_room',
+    name: 'South Branch Boarding Room',
+    description: 'Single-bed furnished rooming house. Minimal rent ($16/day), tight locker (6 units), and cramped nerves.',
+    storageCapacity: 6,
+    dailyStressDelta: 3,
+    rentOffsetCents: 0,
+    fixedDailyRentCents: 1600,
+    securityDepositCents: 0,
+  },
+  walkup_apartment: {
+    id: 'walkup_apartment',
+    name: 'Third-Floor Walk-Up Apt',
+    description: 'Modest 1986 brick walk-up with a locked basement locker (12 storage units) at local district rent.',
+    storageCapacity: 12,
+    dailyStressDelta: 0,
+    rentOffsetCents: 0,
+    fixedDailyRentCents: null,
+    securityDepositCents: 10000,
+  },
+  comfortable_flat: {
+    id: 'comfortable_flat',
+    name: 'Renovated Two-Flat Suite',
+    description: 'Quiet brick flat with reinforced storage room (18 units) and restful evenings (-3 stress/day).',
+    storageCapacity: 18,
+    dailyStressDelta: -3,
+    rentOffsetCents: 2200,
+    fixedDailyRentCents: null,
+    securityDepositCents: 25000,
+  },
+};
 
 export const GENERATED_ASSETS = {
   titleBackdrop: '/src/assets/images/title_chicago_1986_1797889398403.jpg',
@@ -171,6 +232,11 @@ export interface CommodityConfig {
   smoothingFactor: number;
   initialSupply: number;
   initialDemand: number;
+  normalStockTarget: number;
+  replenishmentRate: number; // base daily units replenished from external producers
+  storageCapacity: number;
+  initialBudgetCents: number; // finite exchange cash budget for buying goods from sellers
+  locationNeighborhoodId: NeighborhoodId;
   isRestricted: boolean;
 }
 
@@ -182,10 +248,15 @@ export const COMMODITIES: CommodityConfig[] = [
     unitLabel: 'crate',
     unitStorageSize: 1,
     basePriceCents: 4500, // $45
-    elasticity: 0.7,
-    smoothingFactor: 0.25,
-    initialSupply: 180,
-    initialDemand: 190,
+    elasticity: 0.65,
+    smoothingFactor: 0.22,
+    initialSupply: 90,
+    initialDemand: 90,
+    normalStockTarget: 90,
+    replenishmentRate: 12,
+    storageCapacity: 220,
+    initialBudgetCents: 480000, // $4,800
+    locationNeighborhoodId: 'west_loop',
     isRestricted: false,
   },
   {
@@ -195,10 +266,15 @@ export const COMMODITIES: CommodityConfig[] = [
     unitLabel: 'case',
     unitStorageSize: 1,
     basePriceCents: 8500, // $85
-    elasticity: 0.85,
-    smoothingFactor: 0.22,
-    initialSupply: 120,
-    initialDemand: 132,
+    elasticity: 0.75,
+    smoothingFactor: 0.2,
+    initialSupply: 72,
+    initialDemand: 72,
+    normalStockTarget: 72,
+    replenishmentRate: 9,
+    storageCapacity: 180,
+    initialBudgetCents: 650000, // $6,500
+    locationNeighborhoodId: 'little_italy',
     isRestricted: false,
   },
   {
@@ -208,10 +284,15 @@ export const COMMODITIES: CommodityConfig[] = [
     unitLabel: 'bundle',
     unitStorageSize: 2,
     basePriceCents: 11000, // $110
-    elasticity: 0.75,
+    elasticity: 0.72,
     smoothingFactor: 0.2,
-    initialSupply: 100,
-    initialDemand: 105,
+    initialSupply: 64,
+    initialDemand: 64,
+    normalStockTarget: 64,
+    replenishmentRate: 8,
+    storageCapacity: 160,
+    initialBudgetCents: 720000, // $7,200
+    locationNeighborhoodId: 'bridgeport',
     isRestricted: false,
   },
   {
@@ -221,10 +302,15 @@ export const COMMODITIES: CommodityConfig[] = [
     unitLabel: 'crate',
     unitStorageSize: 2,
     basePriceCents: 13500, // $135
-    elasticity: 0.8,
+    elasticity: 0.75,
     smoothingFactor: 0.2,
-    initialSupply: 90,
-    initialDemand: 94,
+    initialSupply: 58,
+    initialDemand: 58,
+    normalStockTarget: 58,
+    replenishmentRate: 7,
+    storageCapacity: 140,
+    initialBudgetCents: 780000, // $7,800
+    locationNeighborhoodId: 'pilsen',
     isRestricted: false,
   },
   {
@@ -234,10 +320,15 @@ export const COMMODITIES: CommodityConfig[] = [
     unitLabel: 'case',
     unitStorageSize: 1,
     basePriceCents: 12000, // $120
-    elasticity: 0.9,
-    smoothingFactor: 0.24,
-    initialSupply: 115,
-    initialDemand: 128,
+    elasticity: 0.82,
+    smoothingFactor: 0.22,
+    initialSupply: 68,
+    initialDemand: 68,
+    normalStockTarget: 68,
+    replenishmentRate: 8,
+    storageCapacity: 165,
+    initialBudgetCents: 760000, // $7,600
+    locationNeighborhoodId: 'near_north',
     isRestricted: false,
   },
   {
@@ -247,10 +338,15 @@ export const COMMODITIES: CommodityConfig[] = [
     unitLabel: 'bolt',
     unitStorageSize: 1,
     basePriceCents: 16500, // $165
-    elasticity: 0.95,
+    elasticity: 0.85,
     smoothingFactor: 0.18,
-    initialSupply: 70,
-    initialDemand: 76,
+    initialSupply: 46,
+    initialDemand: 46,
+    normalStockTarget: 46,
+    replenishmentRate: 6,
+    storageCapacity: 115,
+    initialBudgetCents: 820000, // $8,200
+    locationNeighborhoodId: 'chinatown',
     isRestricted: false,
   },
   {
@@ -260,10 +356,15 @@ export const COMMODITIES: CommodityConfig[] = [
     unitLabel: 'crate',
     unitStorageSize: 1,
     basePriceCents: 10000, // $100
-    elasticity: 1.05,
-    smoothingFactor: 0.28,
-    initialSupply: 65,
-    initialDemand: 85,
+    elasticity: 0.92,
+    smoothingFactor: 0.24,
+    initialSupply: 36,
+    initialDemand: 38,
+    normalStockTarget: 36,
+    replenishmentRate: 5,
+    storageCapacity: 90,
+    initialBudgetCents: 420000, // $4,200
+    locationNeighborhoodId: 'west_loop',
     isRestricted: true,
   },
   {
@@ -273,10 +374,15 @@ export const COMMODITIES: CommodityConfig[] = [
     unitLabel: 'parcel',
     unitStorageSize: 1,
     basePriceCents: 24000, // $240
-    elasticity: 1.1,
-    smoothingFactor: 0.25,
-    initialSupply: 40,
-    initialDemand: 52,
+    elasticity: 0.95,
+    smoothingFactor: 0.22,
+    initialSupply: 24,
+    initialDemand: 25,
+    normalStockTarget: 24,
+    replenishmentRate: 4,
+    storageCapacity: 60,
+    initialBudgetCents: 580000, // $5,800
+    locationNeighborhoodId: 'humboldt_park',
     isRestricted: true,
   },
 ];
@@ -300,7 +406,7 @@ export const BUSINESS_TYPE_CONFIGS: Record<BusinessType, BusinessTypeConfig> = {
     label: 'Neighborhood Grocery Store',
     inputCommodityId: 'produce',
     inputUnitsPerDay: 2,
-    baseDailyRevenuePerDemandCents: 38000,
+    baseDailyRevenuePerDemandCents: 42000,
     dailyPayrollCents: 9500,
     dailyMaintenanceCents: 4000,
     storageCapacity: 24,
@@ -312,7 +418,7 @@ export const BUSINESS_TYPE_CONFIGS: Record<BusinessType, BusinessTypeConfig> = {
     label: 'Freight Warehouse',
     inputCommodityId: 'lumber',
     inputUnitsPerDay: 2,
-    baseDailyRevenuePerDemandCents: 56000,
+    baseDailyRevenuePerDemandCents: 63000,
     dailyPayrollCents: 14000,
     dailyMaintenanceCents: 6500,
     storageCapacity: 60,
@@ -324,7 +430,7 @@ export const BUSINESS_TYPE_CONFIGS: Record<BusinessType, BusinessTypeConfig> = {
     label: 'Italian Restaurant & Dining Room',
     inputCommodityId: 'olive_oil',
     inputUnitsPerDay: 2,
-    baseDailyRevenuePerDemandCents: 52000,
+    baseDailyRevenuePerDemandCents: 58000,
     dailyPayrollCents: 13500,
     dailyMaintenanceCents: 5500,
     storageCapacity: 28,

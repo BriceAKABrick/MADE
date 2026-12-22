@@ -5,7 +5,7 @@
  */
 
 import { BACKGROUNDS, BUSINESS_TYPE_CONFIGS, COMMODITIES, GAME_CONFIG } from './config';
-import { ensureIntCents } from './money';
+import { computeMarketQuotes, computeTrackedWorldSupplyCents, ensureIntCents } from './money';
 import { SeededRNG } from './rng';
 import type {
   BackgroundId,
@@ -518,6 +518,7 @@ function buildOrganizations(): Record<string, Organization> {
 function buildInitialMarket(): Record<CommodityId, CommodityMarketState> {
   const map = {} as Record<CommodityId, CommodityMarketState>;
   for (const c of COMMODITIES) {
+    const quotes = computeMarketQuotes(c.basePriceCents);
     map[c.id] = {
       id: c.id,
       name: c.name,
@@ -527,10 +528,24 @@ function buildInitialMarket(): Record<CommodityId, CommodityMarketState> {
       basePriceCents: c.basePriceCents,
       currentPriceCents: c.basePriceCents,
       previousPriceCents: c.basePriceCents,
+      buyQuoteCents: quotes.buyQuoteCents,
+      sellQuoteCents: quotes.sellQuoteCents,
       elasticity: c.elasticity,
       smoothingFactor: c.smoothingFactor,
       availableSupply: c.initialSupply,
+      normalStockTarget: c.normalStockTarget,
+      replenishmentRate: c.replenishmentRate,
+      storageCapacity: c.storageCapacity,
+      purchasingBudgetCents: c.initialBudgetCents,
+      targetBudgetCents: c.initialBudgetCents,
+      locationNeighborhoodId: c.locationNeighborhoodId,
+      inventoryOwnerId: `market:${c.id}`,
       currentDemand: c.initialDemand,
+      recentDemand: 0,
+      attemptedDemand: 0,
+      recentSupply: 0,
+      lastPriceUpdateDay: 1,
+      daysAtPriceLimit: 0,
       isRestricted: c.isRestricted,
       priceHistoryCents: [c.basePriceCents],
     };
@@ -2104,6 +2119,7 @@ function buildPropertiesAndBusinesses(
     y: hy,
     ownerId: 'system_landlord',
     ownerName: 'Kowalczyk Realty',
+    landlordAccountId: 'external_landlords',
     controllingOrgId: null,
     valueCents: 0,
     dailyRentCents: GAME_CONFIG.apartmentDailyRentBaseCents,
@@ -2121,16 +2137,34 @@ function buildPropertiesAndBusinesses(
 
   const properties: Record<string, Property> = {};
   for (const p of propertiesList) {
+    // Wire explicit counterparty accounts & version tags on seeded offers
+    if (p.activeOffer) {
+      p.activeOffer.offerVersion = 1;
+      if (!p.activeOffer.counterpartyAccountId) {
+        if (p.businessId) {
+          p.activeOffer.counterpartyAccountId = `biz:${p.businessId}`;
+        } else if (p.ownerId.startsWith('org_')) {
+          p.activeOffer.counterpartyAccountId = `org:${p.ownerId}`;
+        } else if (p.ownerId.startsWith('npc_')) {
+          p.activeOffer.counterpartyAccountId = `npc:${p.ownerId}`;
+        } else if (p.activeOffer.brokerNpcId) {
+          p.activeOffer.counterpartyAccountId = `npc:${p.activeOffer.brokerNpcId}`;
+        } else {
+          p.activeOffer.counterpartyAccountId = 'external_consumer_sector';
+        }
+      }
+    }
     properties[p.id] = p;
   }
 
-  // Create real BusinessRecords linked to purchasable businesses
+  // Create real BusinessRecords linked to purchasable businesses with explicit landlords
   const bizSpecs: Array<{
     id: string;
     propertyId: string;
     name: string;
     type: 'grocery_store' | 'warehouse' | 'restaurant';
     ownerId: string;
+    landlordAccountId: Property['landlordAccountId'];
     neighborhoodId: NeighborhoodId;
     managerNpcId: string | null;
     dailyRentCents: number;
@@ -2141,6 +2175,7 @@ function buildPropertiesAndBusinesses(
       name: 'Halsted Corner Grocer',
       type: 'grocery_store',
       ownerId: 'npc_grocer_kowalski',
+      landlordAccountId: 'external_landlords',
       neighborhoodId: 'pilsen',
       managerNpcId: 'npc_grocer_kowalski',
       dailyRentCents: 4200,
@@ -2151,6 +2186,7 @@ function buildPropertiesAndBusinesses(
       name: 'Wicker Park Provisioners',
       type: 'grocery_store',
       ownerId: 'npc_grocer_brennan',
+      landlordAccountId: 'external_landlords',
       neighborhoodId: 'wicker_park',
       managerNpcId: 'npc_grocer_brennan',
       dailyRentCents: 4400,
@@ -2161,6 +2197,7 @@ function buildPropertiesAndBusinesses(
       name: '71st Street Market & Deli',
       type: 'grocery_store',
       ownerId: 'city_chicago',
+      landlordAccountId: 'external_landlords',
       neighborhoodId: 'south_shore',
       managerNpcId: null,
       dailyRentCents: 3800,
@@ -2171,6 +2208,7 @@ function buildPropertiesAndBusinesses(
       name: 'Stockyard Storage #4',
       type: 'warehouse',
       ownerId: 'npc_warehouse_novak',
+      landlordAccountId: 'org:org_caruso',
       neighborhoodId: 'back_of_yards',
       managerNpcId: 'npc_warehouse_novak',
       dailyRentCents: 5200,
@@ -2181,6 +2219,7 @@ function buildPropertiesAndBusinesses(
       name: 'Fulton Cold Storage',
       type: 'warehouse',
       ownerId: 'npc_romano_consigliere',
+      landlordAccountId: 'org:org_romano',
       neighborhoodId: 'west_loop',
       managerNpcId: 'npc_romano_consigliere',
       dailyRentCents: 9500,
@@ -2191,6 +2230,7 @@ function buildPropertiesAndBusinesses(
       name: 'Trattoria San Marco',
       type: 'restaurant',
       ownerId: 'npc_restaurateur_bianchi',
+      landlordAccountId: 'org:org_moretti',
       neighborhoodId: 'little_italy',
       managerNpcId: 'npc_restaurateur_bianchi',
       dailyRentCents: 6200,
@@ -2201,6 +2241,7 @@ function buildPropertiesAndBusinesses(
       name: 'Armitage Corner Bistro',
       type: 'restaurant',
       ownerId: 'npc_vitale_consigliere',
+      landlordAccountId: 'org:org_vitale',
       neighborhoodId: 'lincoln_park',
       managerNpcId: 'npc_vitale_consigliere',
       dailyRentCents: 9200,
@@ -2210,12 +2251,16 @@ function buildPropertiesAndBusinesses(
   const businesses: Record<string, BusinessRecord> = {};
   for (const b of bizSpecs) {
     const cfg = BUSINESS_TYPE_CONFIGS[b.type];
+    if (properties[b.propertyId]) {
+      properties[b.propertyId].landlordAccountId = b.landlordAccountId;
+    }
     businesses[b.id] = {
       id: b.id,
       propertyId: b.propertyId,
       name: b.name,
       businessType: b.type,
       ownerId: b.ownerId,
+      landlordAccountId: b.landlordAccountId,
       neighborhoodId: b.neighborhoodId,
       managerNpcId: b.managerNpcId,
       employeeCount: cfg.employeeCount,
@@ -2230,8 +2275,12 @@ function buildPropertiesAndBusinesses(
       quality: 70,
       reputation: 64,
       lastDailyRevenueCents: 0,
+      lastDailyRentPaidCents: 0,
       lastDailyProfitCents: 0,
       isOpen: true,
+      closureStatus: 'open',
+      closedDay: null,
+      consecutiveInsolventDays: 0,
       shortageDays: 0,
       totalLifetimeProfitCents: 0,
     };
@@ -2298,15 +2347,28 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
       creditorName: bg.startingDebtCreditor ?? 'Local Creditor',
       debtorId: 'player',
       debtorName: `${input.firstName} ${input.lastName}`,
+      obligationType: 'personal_loan',
+      contractOrLeaseId: 'loan_starting_background',
       principalCents: bg.startingDebtCents,
+      accruedChargesCents: 0,
+      paymentsReceivedCents: 0,
       remainingCents: bg.startingDebtCents,
       interestBpsWeekly: input.backgroundId === 'family_connection' ? 700 : 400,
+      originalDueDay: 10,
+      mostRecentDueDay: 10,
       dueDay: 10,
+      nextReviewDay: 10,
       reason:
         input.backgroundId === 'family_connection'
           ? 'Old neighborhood marker carried by Sal Bellomo'
           : 'Garage diagnostic and tool equipment note',
+      termsSummary:
+        input.backgroundId === 'family_connection'
+          ? 'Unsecured personal marker (7%/wk past Day 10)'
+          : 'Unsecured equipment note (4%/wk past Day 10)',
+      collateralAssetId: null,
       missedPayments: 0,
+      enforcementStage: 'current',
       status: 'active',
     });
   }
@@ -2389,6 +2451,8 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
     weaknessTrait: input.weaknessTrait,
     homeNeighborhoodId: input.homeNeighborhoodId,
     residencePropertyId: 'prop_player_apartment',
+    housingTier: 'walkup_apartment',
+    evictedCount: 0,
     currentNeighborhoodId: input.homeNeighborhoodId,
     organizationId: null,
     rank: 'Civilian',
@@ -2424,15 +2488,17 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
   const initialLedger: WorldState['ledger'] = [
     {
       id: 'tx_init_1',
+      txId: 'tx_init_1',
       timestampMinutes: 0,
       day: 1,
-      sourceAccount: 'system_economy',
+      sourceAccount: 'external_labor_market',
       destinationAccount: 'player_cash',
       amountCents: startingCash,
       category: 'initial_capital',
       associatedEntityId: 'player',
       associatedEntityName: `${player.firstName} ${player.lastName}`,
       description: `Opening personal cash (${bg.title})`,
+      status: 'completed',
       playerCashAfterCents: startingCash,
       playerBankAfterCents: 0,
     },
@@ -2495,7 +2561,7 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
     },
   ];
 
-  return {
+  const world: WorldState = {
     saveVersion: GAME_CONFIG.saveVersion,
     worldSeed: seed,
     createdAtEpochMs: nowEpochMs,
@@ -2552,7 +2618,7 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
         timeLabel: '8:00 AM',
         actor: 'Chicago World Engine',
         action: 'World Seeded',
-        rationale: `Generated 1986 Chicago (Seed #${seed}) with 12 neighborhoods, 5 families, 32+ NPCs, and 8 live commodity markets.`,
+        rationale: `Generated 1986 Chicago (Seed #${seed}) with 12 neighborhoods, 5 families, 33 NPCs, and 8 finite commodity markets.`,
       },
     ],
     archivedCharacters: [],
@@ -2569,7 +2635,22 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
       showTutorialHints: true,
     },
     rngState: rng.getState(),
+    pendingDecisions: [],
     pendingReturnSummary: null,
     tutorialStep: 0,
   };
+
+  const openingSupply = computeTrackedWorldSupplyCents(world);
+  world.economicFlowStats = {
+    openingTrackedSupplyCents: openingSupply.totalCents,
+    externalInflowsCents: 0,
+    externalOutflowsCents: 0,
+    inflowsBySector: {},
+    outflowsBySector: {},
+    totalTransactionsCount: 1,
+    rejectedTransactionsCount: 0,
+    processedTxIds: ['tx_init_1'],
+  };
+
+  return world;
 }

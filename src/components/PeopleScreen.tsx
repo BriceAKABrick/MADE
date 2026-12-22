@@ -7,7 +7,7 @@
 import React, { useMemo, useState } from 'react';
 import { ClipboardCheck, Handshake, MessageSquare, Scale, Shield, Users } from 'lucide-react';
 import { getAvailableContractForNpc } from '../core/contracts';
-import { formatCents } from '../core/money';
+import { formatCents, getUpcomingObligations } from '../core/money';
 import { canAccessNPC, getRelationshipLabel } from '../core/npcEngine';
 import type { NegotiationSession, NPC, WorldState } from '../core/types';
 import { VintagePortrait } from './VintageArt';
@@ -166,12 +166,22 @@ export function PeopleScreen({
                   {formatCents(activeNegotiation.currentOfferCents * activeNegotiation.quantity)}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span>Rent Tonight</span>
-                <span className="text-[#8B211F] tabular-nums">
-                  -{formatCents(world.player.dailyRentCents)}
-                </span>
-              </div>
+              {(() => {
+                const ob = getUpcomingObligations(world);
+                return (
+                  <>
+                    <div className="flex justify-between">
+                      <span>Due Tonight ({ob.breakdown.items.length} item{ob.breakdown.items.length === 1 ? '' : 's'})</span>
+                      <span className="text-[#8B211F] tabular-nums font-semibold">
+                        -{formatCents(ob.totalCents)}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-[#261B16]/75">
+                      {ob.label}
+                    </p>
+                  </>
+                );
+              })()}
             </div>
           </div>
 

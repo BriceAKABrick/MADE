@@ -20,16 +20,19 @@ import {
   acceptEmployment,
   buyCommodity,
   buyPossession,
+  changeHousingTier,
+  contributeBusinessCapital,
   payFamilyKickUp,
   purchaseProperty,
   repayDebt,
   restockPlayerBusiness,
   sellCommodity,
+  sellPossession,
   transferBankFunds,
   withdrawBusinessFunds,
   workCurrentShift,
 } from './core/economy';
-import { recordTransaction } from './core/money';
+import { getMarketBuyQuoteCents, getMarketSellQuoteCents } from './core/money';
 import {
   converseWithNPC,
   evaluateNegotiationMove,
@@ -45,16 +48,14 @@ import {
 import {
   advanceSimulationTime,
   continueNewCharacterInExistingWorld,
-  enterPrison,
   performPrisonRoutine,
   postBail,
   processOfflineCatchUp,
   restAtApartment,
   retainDefenseAttorney,
   trainSkill,
-  triggerTestPoliceCaseAndWarrant,
 } from './core/simulation';
-import type { CommodityId, NegotiationSession, WorldState } from './core/types';
+import type { CommodityId, HousingTierId, NegotiationSession, WorldState } from './core/types';
 import { type CharacterCreationInput, createNewWorld } from './core/worldGen';
 
 type AppScreen = 'title' | 'character_creation' | 'playing';
@@ -273,6 +274,7 @@ export default function App() {
     if (!prop || !offer) return;
     const broker = world.npcs[offer.brokerNpcId];
     const brokerName = broker ? `${broker.firstName} ${broker.lastName}` : prop.ownerName;
+    const txId = `offer_${prop.id}_${offer.offerVersion ?? 1}_${Date.now()}`;
 
     let resultMsg = '';
     let succeeded = false;
@@ -283,24 +285,35 @@ export default function App() {
               commodityId: offer.commodityId,
               quantity,
               unitPriceCents: offer.unitPriceCents,
+              expectedUnitPriceCents: offer.unitPriceCents,
+              expectedOfferVersion: offer.offerVersion ?? 1,
               sellerId: offer.brokerNpcId,
               sellerName: brokerName,
+              counterpartyAccountId: offer.counterpartyAccountId,
               propertyId: prop.id,
               isUnderground: offer.isUnderground,
               heatImpact: offer.heatImpact,
+              txId,
             })
           : sellCommodity(draft, {
               commodityId: offer.commodityId,
               quantity,
               unitPriceCents: offer.unitPriceCents,
+              expectedUnitPriceCents: offer.unitPriceCents,
+              expectedOfferVersion: offer.offerVersion ?? 1,
               buyerId: offer.brokerNpcId,
               buyerName: brokerName,
+              counterpartyAccountId: offer.counterpartyAccountId,
               propertyId: prop.id,
               isUnderground: offer.isUnderground,
               heatImpact: offer.heatImpact,
+              txId,
             });
       resultMsg = res.message;
       succeeded = res.ok;
+      if (res.ok && (res.handlingMinutes ?? 0) > 0 && !draft.prison.isImprisoned) {
+        advanceSimulationTime(draft, res.handlingMinutes ?? 0);
+      }
     });
 
     if (succeeded) {
@@ -457,20 +470,28 @@ export default function App() {
   const handleMarketBuy = (commodityId: CommodityId, qty: number) => {
     if (!world) return;
     const comm = world.market[commodityId];
+    const askCents = getMarketSellQuoteCents(world, commodityId);
+    const txId = `spot_buy_${commodityId}_${qty}_${Date.now()}`;
     let msg = '';
     let ok = false;
     mutateWorld((draft) => {
       const res = buyCommodity(draft, {
         commodityId,
         quantity: qty,
-        unitPriceCents: comm.currentPriceCents,
+        unitPriceCents: askCents,
+        expectedUnitPriceCents: askCents,
         sellerId: 'chicago_exchange',
         sellerName: 'Chicago Spot Market',
-        propertyId: draft.player.residencePropertyId,
+        counterpartyAccountId: `market:${commodityId}`,
+        propertyId: 'spot_market',
         isUnderground: comm.isRestricted,
+        txId,
       });
       msg = res.message;
       ok = res.ok;
+      if (res.ok && (res.handlingMinutes ?? 0) > 0 && !draft.prison.isImprisoned) {
+        advanceSimulationTime(draft, res.handlingMinutes ?? 0);
+      }
     });
     if (ok) audioEngine.playCashRegister();
     showToast(msg, ok ? 'success' : 'error');
@@ -479,19 +500,28 @@ export default function App() {
   const handleMarketSell = (commodityId: CommodityId, qty: number) => {
     if (!world) return;
     const comm = world.market[commodityId];
+    const bidCents = getMarketBuyQuoteCents(world, commodityId);
+    const txId = `spot_sell_${commodityId}_${qty}_${Date.now()}`;
     let msg = '';
     let ok = false;
     mutateWorld((draft) => {
       const res = sellCommodity(draft, {
         commodityId,
         quantity: qty,
-        unitPriceCents: comm.currentPriceCents,
+        unitPriceCents: bidCents,
+        expectedUnitPriceCents: bidCents,
         buyerId: 'chicago_exchange',
         buyerName: 'Chicago Spot Market',
+        counterpartyAccountId: `market:${commodityId}`,
+        propertyId: 'spot_market',
         isUnderground: comm.isRestricted,
+        txId,
       });
       msg = res.message;
       ok = res.ok;
+      if (res.ok && (res.handlingMinutes ?? 0) > 0 && !draft.prison.isImprisoned) {
+        advanceSimulationTime(draft, res.handlingMinutes ?? 0);
+      }
     });
     if (ok) audioEngine.playCashRegister();
     showToast(msg, ok ? 'success' : 'error');
@@ -502,6 +532,22 @@ export default function App() {
     let ok = false;
     mutateWorld((draft) => {
       const res = restockPlayerBusiness(draft, businessId, units, useMarketCash);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleContributeBusinessCapital = (
+    businessId: string,
+    amountCents: number,
+    source: 'player_cash' | 'player_bank'
+  ) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = contributeBusinessCapital(draft, businessId, amountCents, source);
       msg = res.message;
       ok = res.ok;
     });
@@ -645,6 +691,30 @@ export default function App() {
       ok = res.ok;
     });
     if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleSellPossession = (possessionId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = sellPossession(draft, possessionId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleChangeHousingTier = (tierId: HousingTierId) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = changeHousingTier(draft, tierId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playStampThud();
     showToast(msg, ok ? 'success' : 'error');
   };
 
@@ -857,6 +927,7 @@ export default function App() {
             onMarketBuy={handleMarketBuy}
             onMarketSell={handleMarketSell}
             onRestockBusiness={handleRestockBusiness}
+            onContributeBusinessCapital={handleContributeBusinessCapital}
             onWithdrawBusinessFunds={handleWithdrawBusinessFunds}
           />
         )}
@@ -893,6 +964,8 @@ export default function App() {
             onAdvanceDay={handleAdvanceDay}
             onTrainSkill={handleTrainSkill}
             onBuyPossession={handleBuyPossession}
+            onSellPossession={handleSellPossession}
+            onChangeHousingTier={handleChangeHousingTier}
             onPostBail={handlePostBail}
             onCompleteContract={handleCompleteContract}
             onStartSuccession={() => {
@@ -962,36 +1035,6 @@ export default function App() {
             setWorld(null);
             setShowSettings(false);
             setScreen('title');
-          }}
-          onDebugAdvanceDays={(days) => {
-            mutateWorld((draft) => {
-              advanceSimulationTime(draft, days * 24 * 60);
-            });
-            showToast(`Simulated +${days} full Chicago day(s).`, 'info');
-          }}
-          onDebugAddCash={(cents) => {
-            mutateWorld((draft) => {
-              recordTransaction(draft, {
-                sourceAccount: 'system_economy',
-                destinationAccount: 'player_cash',
-                amountCents: cents,
-                category: 'employment',
-                associatedEntityId: 'alpha_test',
-                associatedEntityName: 'Alpha Audit Test',
-                description: 'Alpha test capital injection',
-              });
-            });
-            showToast('Added $5,000 test capital to cash on hand.', 'success');
-          }}
-          onDebugTriggerPrison={() => {
-            mutateWorld((draft) => {
-              const pc = triggerTestPoliceCaseAndWarrant(draft);
-              pc.sentenceDays = 3;
-              enterPrison(draft, pc);
-            });
-            setShowSettings(false);
-            setActiveTab('city');
-            showToast('Remanded to Cook County Penitentiary (3-day sentence).', 'error');
           }}
           onClose={() => setShowSettings(false)}
         />

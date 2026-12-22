@@ -5,9 +5,9 @@
  */
 
 import { awardSkillExperience } from './economy';
-import { ensureIntCents, formatCents, recordTransaction } from './money';
+import { ensureIntCents, executeTransfer, formatCents, getAccountBalanceCents } from './money';
 import { addNPCMemory, canAccessNPC } from './npcEngine';
-import type { ActiveContract, CommodityId, WorldState } from './types';
+import type { ActiveContract, CommodityId, FinancialAccountId, WorldState } from './types';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -257,16 +257,34 @@ export function completeContract(
     awardSkillExperience(state, 'legal', 1.6);
   }
 
-  // Record exact integer-cent payout
-  recordTransaction(state, {
-    sourceAccount: 'system_economy',
+  // Route payout from real issuer organization/NPC account (or explicit external client escrow if unaffiliated/short)
+  let payerAccount: FinancialAccountId = 'external_consumer_sector';
+  if (
+    contract.organizationId &&
+    state.organizations[contract.organizationId] &&
+    getAccountBalanceCents(state, `org:${contract.organizationId}`) >= contract.rewardCents
+  ) {
+    payerAccount = `org:${contract.organizationId}`;
+  } else if (
+    state.npcs[contract.issuerNpcId] &&
+    getAccountBalanceCents(state, `npc:${contract.issuerNpcId}`) >= contract.rewardCents
+  ) {
+    payerAccount = `npc:${contract.issuerNpcId}`;
+  }
+
+  const tx = executeTransfer(state, {
+    sourceAccount: payerAccount,
     destinationAccount: 'player_cash',
     amountCents: contract.rewardCents,
     category: 'contract_payout',
     associatedEntityId: contract.issuerNpcId,
     associatedEntityName: contract.issuerName,
+    contractOrEventId: contract.id,
     description: `Contract settled: ${contract.title}`,
   });
+  if (!tx.ok) {
+    return { ok: false, message: tx.reason ?? 'Contract issuer could not fund payout.', hoursSpent: 0 };
+  }
 
   contract.status = 'completed';
   const prom = state.promises.find((p) => p.id === contract.promiseId);
