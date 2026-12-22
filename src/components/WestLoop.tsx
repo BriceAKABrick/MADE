@@ -3,10 +3,11 @@ import {Box, Warehouse, Map, Minus, Plus, ChevronRight, LocateFixed, Pause, Play
 import {formatCents} from '../core/money';
 import type {WorldState} from '../core/types';
 import './westLoop.css';
+import {StreetTraffic} from './StreetTraffic';
 
 const sites = [
-  {id:'prop_west_loop_depot', x:398,y:326, Icon:Warehouse, outline:'263,327 427,275 539,318 539,403 374,453 263,404'},
-  {id:'prop_fulton_cold_storage',x:260,y:147,Icon:Box,outline:'151,114 242,84 378,118 378,188 151,262'}
+  {id:'prop_west_loop_depot', x:398,y:326, Icon:Warehouse, outline:'263,327 427,275 539,318 368,368'},
+  {id:'prop_fulton_cold_storage',x:260,y:147,Icon:Box,outline:'151,114 242,84 378,118 280,143'}
 ];
 function Traffic(){
   return <>
@@ -28,25 +29,7 @@ function Traffic(){
         {[-10,-3].map(x=><g key={x}><circle cx={x} cy={x*.6-5} r="10" fill="url(#light)"/><circle cx={x} cy={x*.6-5} r="1.6" fill="#fffacd"/></g>)}
       </g>
     </g>
-    {['#f6ac22','#922e23','#335373','#e1cdb3'].map((color,i)=><g key={color}>
-      <animateTransform attributeName="transform" type="translate" from={i%2?'849 319':'-44 676'} to={i%2?'-44 645':'849 350'} dur="15s" begin={[-6,-3,-13,-10][i]+'s'} repeatCount="indefinite"/>
-      <g transform={i%2?'scale(-1 1) skewY(20)':'skewY(-20)'}>
-        <ellipse rx="23" ry="6" fill="#150e19" opacity=".65"/>
-        <ellipse cx="28" rx="17" ry="6" fill="url(#light)"/>
-        <path d="M-20 -3V-9L-13 -10L-8 -15H6L14 -10L20 -8V-2H-14Z" fill={color} stroke="#261c24"/>
-        <path d="M-12 -10L-7 -14H5L11 -10Z" fill="#201e29" stroke="#d7aa78" strokeWidth=".6"/>
-        <path d="M-19 -6H-15" stroke="#ff472c" strokeWidth="2"/>
-        <path d="M15 -6H20" stroke="#ffffcf" strokeWidth="2"/>
-        <circle cx="-11" cy="-2" r="3" fill="#161421"/><circle cx="12" cy="-2" r="3" fill="#161421"/>
-        {!i&&<rect x="-5" y="-18" width="7" height="3" fill="#fff8bd"/>}
-      </g>
-    </g>)}
-    {[[295,424,363,455],[544,440,673,394],[140,560,235,521],[330,662,438,715]].map(([x,y,u,v],i)=>
-      <g key={x}>
-        <animateTransform attributeName="transform" type="translate" values={x+' '+y+';'+u+' '+v+';'+x+' '+y} dur={18+i*4+'s'} repeatCount="indefinite"/>
-        <circle cy="-16" r="2.2" fill="#ab7755"/><path d="M0 -14V-6" stroke={i===1?'#83312a':'#221c22'} strokeWidth="5"/>
-        {[-1,1].map(d=><path key={d} stroke="#191523" strokeWidth="2"><animate attributeName="d" values={'M0 -7L'+3*d+' 0;M0 -7L'+(-3*d)+' 0;M0 -7L'+3*d+' 0'} dur=".8s" repeatCount="indefinite"/></path>)}
-      </g>)}
+    <StreetTraffic/>
     {[[411,531],[573,210],[162,345]].map(([x,y])=><g key={x} transform={'translate('+x+' '+y+')'}>
       {Array.from({length:12},(_,i)=><circle key={i} fill="#b8afad" opacity="0">
         <animateTransform attributeName="transform" type="translate" values="0 0;8 -34;48 -92" dur="6s" begin={-i/2+'s'} repeatCount="indefinite"/>
@@ -66,6 +49,11 @@ export function WestLoop({world,initial,onAtlas,details,negotiate}:{
   const [size,setSize]=useState({w:390,h:460});
   const [cam,setCam]=useState({x:0,y:0,z:1});
   const [paused,setPaused]=useState(()=>window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const scene=useRef<SVGSVGElement>(null);
+  useLayoutEffect(()=>{
+    if(paused)scene.current?.pauseAnimations();
+    else scene.current?.unpauseAnimations();
+  },[paused]);
   const [site,setSite]=useState(()=>sites.find(s=>s.id===initial)??sites[0]);
   const points=useRef(new globalThis.Map<number,Point>());
   const property=world.properties[site.id];
@@ -111,9 +99,9 @@ export function WestLoop({world,initial,onAtlas,details,negotiate}:{
         points.current.set(e.pointerId,{x:e.clientX,y:e.clientY});
       }} onPointerMove={move} onLostPointerCapture={e=>points.current.delete(e.pointerId)}>
       <div className="wl-art" style={{width:side,height:side,left:(size.w-side)/2+dx,top:(size.h-side)/2+dy}}>
-        <svg viewBox="0 0 800 800" width="100%" height="100%" aria-hidden="true">
+        <svg ref={scene} viewBox="0 0 800 800" width="100%" height="100%" aria-hidden="true">
           <polygon points={site.outline} stroke="#ffda71" strokeWidth="2" fill="#ffc84a12" style={{filter:'drop-shadow(0 0 3px orange)'}}/>
-          {!paused&&<Traffic/>}
+          <Traffic/>
         </svg>
         {sites.map(s=><button key={s.id} className="wl-pin" style={{left:s.x/8+'%',top:s.y/8+'%'}}
           aria-label={world.properties[s.id].name} onClick={()=>{
