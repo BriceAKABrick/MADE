@@ -541,6 +541,7 @@ export interface NPCPersonality {
 }
 
 export interface NPCMemory {
+  reported?: boolean;
   id: string;
   day: number;
   category:
@@ -718,6 +719,7 @@ export interface DirectionalRelationship {
 }
 
 export interface NPC {
+  circle?: import("./social").Contact[];
   id: string;
   firstName: string;
   lastName: string;

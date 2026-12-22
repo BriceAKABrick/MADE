@@ -1,3 +1,4 @@
+import {dailyCircles} from "./social";
 /**
  * Authoritative Time Engine, Offline Progression, Police & Justice System,
  * Playable Prison World, Newspaper Generator, and Character Legacy.
@@ -903,6 +904,7 @@ function runSingleDayTick(
 
   // 7. Autonomous NPC decision engine
   const familyDevelopments = runAutonomousNPCDecisions(state, rng);
+  dailyCircles(state);
 
   // 8. Police & Justice checks
   processPoliceAndCourts(state, rng);
@@ -1187,6 +1189,7 @@ export function continueNewCharacterInExistingWorld(
       lastChangeReason: 'No direct history with this newcomer yet.',
     };
     npc.learnedDealsCount = 0;
+    for(const memory of npc.memories)if(memory.sourceNpcId==="player")memory.reported=true;
     npc.failedDealsCount = 0;
   }
 

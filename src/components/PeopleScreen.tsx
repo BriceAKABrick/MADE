@@ -588,6 +588,24 @@ export function PeopleScreen({
                   );
                 })()}
 
+              {selectedNpc.knownByPlayer && !!selectedNpc.circle?.length && (
+                <section className="rounded-md border border-[#987539] bg-[#0a291f] p-3 text-[#fff0cc]">
+                  <h3 className="font-display text-lg">Social circle</h3>
+                  <p className="text-xs text-[#ecd3a1] mb-2">Contacts can pass along news of your deals and promises overnight.</p>
+                  {selectedNpc.circle.map(link=>{
+                    const other=world.npcs[link.id];
+                    if(!other)return null;
+                    const known=other.knownByPlayer;
+                    return <button key={link.id} disabled={!known} onClick={()=>onSelectNpc(link.id)}
+                      className="w-full min-h-[48px] border-t border-[#e7c689]/30 flex justify-between items-center gap-2 text-left text-sm">
+                      <span>{known?other.firstName+' '+other.lastName:'Unidentified contact'}
+                        <small className="block text-[#dfc692]">{link.via==='family'&&!other.knownOrgRole?'associate':link.via} · {link.conversations} conversations</small>
+                      </span>
+                      <span>{link.affinity<0?'Tense':link.affinity>=35?'Close':'Familiar'}{known?' ›':''}</span>
+                    </button>;
+                  })}
+                </section>
+              )}
               {/* Remembered History Folder */}
               <div className="border-t border-[#261B16]/25 pt-4 space-y-2">
                 <h3 className="font-display text-sm font-bold text-[#261B16]">

@@ -1,3 +1,4 @@
+import {ensureCircles} from "./social";
 /**
  * Deterministic 1986 Chicago World Generator
  * Builds 12 Chicago neighborhoods, 5 criminal families, 36 named NPCs,
@@ -2670,5 +2671,6 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
   };
 
   ensureAllNpcIntelligence(world);
+  ensureCircles(world);
   return world;
 }

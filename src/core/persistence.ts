@@ -1,3 +1,4 @@
+import {ensureCircles} from "./social";
 /**
  * Persistent Local Storage, Non-Destructive Save Migration (v1/v2 -> v3) & Atomic Backup Manager
  * Explicitly reports Local Development Profile status — never fakes cloud sync or Google login.
@@ -446,6 +447,7 @@ export function migrateWorldState(raw: WorldState): WorldState {
 
   // 6. Backfill Alpha 0.2.0 autonomous NPC intelligence state cleanly
   ensureAllNpcIntelligence(migrated);
+  ensureCircles(migrated);
 
   return migrated;
 }
