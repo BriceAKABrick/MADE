@@ -8,7 +8,7 @@ import React, { useMemo, useState } from 'react';
 import { ClipboardCheck, Handshake, MessageSquare, Scale, Shield, Users } from 'lucide-react';
 import { getAvailableContractForNpc } from '../core/contracts';
 import { formatCents, getUpcomingObligations } from '../core/money';
-import { canAccessNPC, getRelationshipLabel } from '../core/npcEngine';
+import { canAccessNPC, getPromotionProgress, getRelationshipLabel } from '../core/npcEngine';
 import { getObservableNpcSummary } from '../core/npcIntelligence';
 import type { NegotiationSession, NPC, WorldState } from '../core/types';
 import { VintagePortrait } from './VintageArt';
@@ -531,6 +531,37 @@ export function PeopleScreen({
                   )}
                 </div>
               )}
+
+              {/* What this sponsor needs before backing the next rank */}
+              {access.allowed &&
+                (() => {
+                  const progress = getPromotionProgress(world, selectedNpc.id);
+                  if (!progress) return null;
+                  return (
+                    <div
+                      data-testid="promotion-progress"
+                      className="bg-[#F2E3C5] border border-[#261B16]/35 p-4"
+                    >
+                      <h3 className="font-display text-sm font-bold text-[#261B16]">
+                        To become {progress.nextRank === 'Associate' ? 'an' : 'a'} {progress.nextRank}
+                      </h3>
+                      <ul className="mt-2 space-y-1.5 text-xs">
+                        {progress.requirements.map((r) => (
+                          <li key={r.label} className="flex items-baseline justify-between gap-3">
+                            <span className="min-w-0">{r.label}</span>
+                            <span
+                              className={`shrink-0 font-typewriter font-semibold ${
+                                r.met ? 'text-[#414B2A]' : 'text-[#8B211F]'
+                              }`}
+                            >
+                              {r.met ? 'Done' : 'Not yet'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })()}
 
               {/* Neighborhood Contract / Syndicate Assignment Desk */}
               {access.allowed &&

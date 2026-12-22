@@ -14,6 +14,7 @@ import { PeopleScreen } from './components/PeopleScreen';
 import { PrisonScreen } from './components/PrisonScreen';
 import { TitleScreen } from './components/TitleScreen';
 import { TopHeader } from './components/TopHeader';
+import { TutorialGuide } from './components/TutorialGuide';
 import { audioEngine } from './core/audio';
 import { acceptContractFromNpc, completeContract } from './core/contracts';
 import {
@@ -59,6 +60,7 @@ import {
   SimulationClockController,
 } from './core/simulationClock';
 import type { CommodityId, HousingTierId, NegotiationSession, WorldState } from './core/types';
+import { setTutorialVisible } from './core/tutorial';
 import { type CharacterCreationInput, createNewWorld } from './core/worldGen';
 
 type AppScreen = 'title' | 'character_creation' | 'playing';
@@ -351,7 +353,7 @@ export default function App() {
     audioEngine.playStampThud();
     void defaultSaveCoordinator.commitNewWorld(fresh);
     showToast(
-      `Welcome to Chicago, ${fresh.player.firstName}. Inspect West Loop Depot or check The Chicago Record.`,
+      `Welcome to Chicago, ${fresh.player.firstName}. Follow the steps below to get started.`,
       'success'
     );
   };
@@ -1106,6 +1108,16 @@ export default function App() {
         </div>
       )}
 
+      <TutorialGuide
+        world={world}
+        activeTab={activeTab}
+        onGo={(tab) => {
+          audioEngine.playPaperTurn();
+          setActiveTab(tab);
+        }}
+        onHide={() => mutateWorld((draft) => setTutorialVisible(draft, false))}
+      />
+
       {/* Main Active Screen Canvas */}
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {activeTab === 'city' &&
@@ -1229,6 +1241,7 @@ export default function App() {
           saveStatus={saveStatus}
           muted={muted}
           onToggleMute={() => setMuted((m) => !m)}
+          onToggleTutorial={(visible) => mutateWorld((draft) => setTutorialVisible(draft, visible))}
           onManualSave={handleManualSave}
           onImportSave={handleImportSave}
           onRestoreBackup={handleRestoreBackup}

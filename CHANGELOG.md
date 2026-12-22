@@ -6,6 +6,24 @@ Fixed four NPC test references, added eight regression tests, protected save rec
 
 All notable changes to **MADE** are documented in this file.
 
+## [Alpha 0.2.5] — Promotion Rules & Tutorial (2026-12-22)
+
+### Added
+- **First-days tutorial (`src/core/tutorial.ts`, `src/components/TutorialGuide.tsx`):** Four steps: work a shift, buy goods, talk to a contact, take an assignment. Steps count in any order. Players can hide it, and Settings can show it again.
+- **Promotion checklist (`src/components/PeopleScreen.tsx`):** A family contact's page lists what they need before backing your next rank, and what is done.
+- **Tests (`src/core/progression.test.ts`):** Five tests for promotions, short weeks, tutorial order and older saves.
+
+### Fixed
+- **Deals now count toward promotion (`src/core/npcEngine.ts`):** Associate needs 2 family deals, Soldier 6 and Caporegime 12. These limits were in `config.ts` but never checked. Negotiated deals and completed assignments count; direct "Pay Cash" purchases do not.
+- **Soldier needs 2 paid weeks:** Also in `config.ts` but never checked.
+- **One short weekly envelope no longer blocks promotion forever (`src/core/simulation.ts`):** Each later full week makes good one short week.
+
+### Changed
+- Test 13 in `simulation.test.ts` now gives the player 12 family deals, because Caporegime requires them.
+- Saves from before 0.2.5 still load. Players past day 7, or already in a family, are not shown the tutorial. Ranks already earned are kept.
+
+---
+
 ## [Alpha 0.1.4] — Mobile Experience Update
 
 ### Added

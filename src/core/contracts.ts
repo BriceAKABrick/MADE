@@ -14,6 +14,7 @@ import {
   syncPropertyStorageUsed,
 } from './money';
 import { addNPCMemory, canAccessNPC } from './npcEngine';
+import { noteTutorialAction } from './tutorial';
 import type { ActiveContract, CommodityId, FinancialAccountId, WorldState } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -242,6 +243,8 @@ export function acceptContractFromNpc(
     npc.relationshipToPlayer.lastInteractionDay = state.day;
     npc.relationshipToPlayer.lastChangeReason = `Entrusted you with: ${proposal.title}.`;
   }
+
+  noteTutorialAction(state, 'take_assignment');
 
   return {
     ok: true,

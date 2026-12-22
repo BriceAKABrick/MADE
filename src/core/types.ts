@@ -950,6 +950,8 @@ export interface WorldSettings {
   showTutorialHints: boolean;
 }
 
+export type TutorialAction = 'work_shift' | 'buy_goods' | 'talk_contact' | 'take_assignment';
+
 export interface WorldState {
   saveVersion: number;
   worldSeed: number;
@@ -995,6 +997,7 @@ export interface WorldState {
   pendingDecisions?: PendingDecision[];
   pendingReturnSummary: OfflineReturnSummary | null;
   tutorialStep: number; // 0..4, 4 = complete
+  tutorialDone?: TutorialAction[]; // absent only in saves from before Alpha 0.2.5
 }
 
 export interface PurchaseForecast {

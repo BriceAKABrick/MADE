@@ -15,6 +15,7 @@ import {
 } from './money';
 import { ensureAllNpcIntelligence } from './npcIntelligence';
 import { cloneWorldState } from './simulationClock';
+import { backfillTutorial } from './tutorial';
 import type {
   CommodityId,
   DebtObligationType,
@@ -448,6 +449,7 @@ export function migrateWorldState(raw: WorldState): WorldState {
   // 6. Backfill Alpha 0.2.0 autonomous NPC intelligence state cleanly
   ensureAllNpcIntelligence(migrated);
   ensureCircles(migrated);
+  backfillTutorial(migrated);
 
   return migrated;
 }

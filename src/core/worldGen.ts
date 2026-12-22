@@ -2656,6 +2656,7 @@ export function createNewWorld(input: CharacterCreationInput, nowEpochMs = Date.
     pendingDecisions: [],
     pendingReturnSummary: null,
     tutorialStep: 0,
+    tutorialDone: [],
   };
 
   const openingSupply = computeTrackedWorldSupplyCents(world);

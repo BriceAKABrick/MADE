@@ -494,6 +494,7 @@ test('13. debt extension negotiation extends due day and Caporegime promotion re
   world.player.rank = 'Soldier';
   world.player.streetReputation = 70;
   world.player.weeksPaidKickUp = 2;
+  boss.learnedDealsCount = 12;
   boss.relationshipToPlayer.trust = 72;
   boss.relationshipToPlayer.respect = 70;
 

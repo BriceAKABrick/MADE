@@ -296,6 +296,7 @@ export function SettingsModal({
   saveStatus,
   muted,
   onToggleMute,
+  onToggleTutorial,
   onManualSave,
   onImportSave,
   onRestoreBackup,
@@ -309,6 +310,7 @@ export function SettingsModal({
   saveStatus: SaveCoordinatorStatus;
   muted: boolean;
   onToggleMute: () => void;
+  onToggleTutorial?: (visible: boolean) => void;
   onManualSave: () => Promise<SaveOperationResult>;
   onImportSave: (json: string) => Promise<{ ok: boolean; error?: string }>;
   onRestoreBackup: () => Promise<{ ok: boolean; error?: string }>;
@@ -568,6 +570,24 @@ export function SettingsModal({
               <span>{muted ? 'Unmute' : 'Mute'}</span>
             </button>
           </div>
+
+          {world && onToggleTutorial && (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#F2E3C5] border border-[#261B16]/30 p-3.5">
+              <div className="min-w-0 flex-1">
+                <span className="font-semibold block">Tutorial</span>
+                <span className="text-[11px] text-[#261B16]/75">
+                  Step-by-step guide to your first days
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggleTutorial(!world.settings.showTutorialHints)}
+                className="min-h-[44px] px-4 bg-[#24140F] hover:bg-[#3A2118] text-[#F2E3C5] uppercase shrink-0"
+              >
+                {world.settings.showTutorialHints ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          )}
 
           {/* Save & Backup Operations */}
           <div className="space-y-2.5">

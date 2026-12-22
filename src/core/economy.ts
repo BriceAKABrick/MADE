@@ -11,6 +11,7 @@
  * - Legitimate financial recovery actions (sellPossession, changeHousingTier, capital contribution).
  */
 
+import { noteTutorialAction } from './tutorial';
 import { BUSINESS_TYPE_CONFIGS, COMMODITIES, GAME_CONFIG, HOUSING_TIERS, POSSESSIONS_CATALOG } from './config';
 import {
   computeMarketQuotes,
@@ -480,7 +481,7 @@ export function buyCommodity(
   const handlingMinutes = getTradeHandlingMinutes(state.player.currentNeighborhoodId, targetHood);
   state.player.currentNeighborhoodId = targetHood;
 
-  if (state.tutorialStep === 1) state.tutorialStep = 2;
+  noteTutorialAction(state, 'buy_goods');
 
   return {
     ok: true,
@@ -897,7 +898,7 @@ export function workCurrentShift(state: WorldState): {
     boss.relationshipToPlayer.lastChangeReason = 'Completed reliable paid work shift.';
   }
 
-  if (state.tutorialStep === 0) state.tutorialStep = 1;
+  noteTutorialAction(state, 'work_shift');
 
   return {
     ok: true,

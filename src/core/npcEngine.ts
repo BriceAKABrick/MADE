@@ -20,6 +20,7 @@ import {
 } from './money';
 import { runDailyNpcIntelligence } from './npcIntelligence';
 import { SeededRNG } from './rng';
+import { noteTutorialAction } from './tutorial';
 import type {
   CommodityId,
   DirectionalRelationship,
@@ -154,6 +155,7 @@ export function converseWithNPC(
     npc.knownOrgRole = true;
   }
 
+  noteTutorialAction(state, 'talk_contact');
   awardSkillExperience(state, 'communication', 1.3);
   awardSkillExperience(state, 'socialIntelligence', 1.1);
 
@@ -173,6 +175,86 @@ export function converseWithNPC(
     dialogue,
     relationshipLabel: getRelationshipLabel(rel),
   };
+}
+
+export interface PromotionRequirement {
+  label: string;
+  met: boolean;
+}
+
+/** Negotiated deals and completed assignments with any member of the family. */
+export function getFamilyDealCount(state: WorldState, organizationId: string): number {
+  return Object.values(state.npcs)
+    .filter((n) => n.organizationId === organizationId)
+    .reduce((sum, n) => sum + n.learnedDealsCount, 0);
+}
+
+/**
+ * Everything this sponsor needs before backing the player's next rank.
+ * The People screen lists these and requestFamilyAdvancement() enforces the same list.
+ */
+export function getPromotionProgress(
+  state: WorldState,
+  npcId: string
+): { nextRank: 'Associate' | 'Soldier' | 'Caporegime'; requirements: PromotionRequirement[] } | null {
+  const npc = state.npcs[npcId];
+  const org = npc?.organizationId ? state.organizations[npc.organizationId] : null;
+  if (!npc || !org) return null;
+  const player = state.player;
+  if (player.organizationId && player.organizationId !== org.id) return null;
+
+  const nextRank =
+    player.rank === 'Civilian'
+      ? 'Associate'
+      : player.rank === 'Associate'
+        ? 'Soldier'
+        : player.rank === 'Soldier'
+          ? 'Caporegime'
+          : null;
+  if (!nextRank) return null;
+
+  const req = PROMOTION_REQUIREMENTS[nextRank];
+  const rel = npc.relationshipToPlayer;
+  const deals = getFamilyDealCount(state, org.id);
+  const requirements: PromotionRequirement[] = [
+    {
+      label: `Street standing ${Math.floor(player.streetReputation)} of ${req.minStreetRep}`,
+      met: player.streetReputation >= req.minStreetRep,
+    },
+    {
+      label: `Family deals and assignments ${Math.min(deals, req.minDeals)} of ${req.minDeals}`,
+      met: deals >= req.minDeals,
+    },
+    { label: `Earn more trust from ${npc.firstName}`, met: rel.trust >= req.minTrustWithSponsor },
+  ];
+
+  if (nextRank === 'Associate') {
+    const score =
+      rel.trust * 1.1 +
+      rel.respect * 0.9 +
+      player.streetReputation * 1.2 +
+      npc.learnedDealsCount * 12 -
+      rel.suspicion * 0.8 -
+      npc.failedDealsCount * 15;
+    requirements.push({ label: `${npc.firstName} will vouch for you`, met: score >= 58 });
+  } else {
+    const minWeeks = PROMOTION_REQUIREMENTS[nextRank].minWeeksPaidKickUp;
+    const weeks = player.weeksPaidKickUp ?? 0;
+    requirements.push(
+      {
+        label: `Full weekly envelopes ${Math.min(weeks, minWeeks)} of ${minWeeks}`,
+        met: weeks >= minWeeks,
+      },
+      {
+        label:
+          player.missedKickUpWeeks > 0
+            ? `Make good ${player.missedKickUpWeeks} short week${player.missedKickUpWeeks === 1 ? '' : 's'}`
+            : 'No short weeks outstanding',
+        met: player.missedKickUpWeeks <= 0,
+      }
+    );
+  }
+  return { nextRank, requirements };
 }
 
 /**
@@ -198,28 +280,19 @@ export function requestFamilyAdvancement(
     };
   }
 
-  // Case 1: Civilian -> Associate
-  if (state.player.rank === 'Civilian') {
-    const req = PROMOTION_REQUIREMENTS.Associate;
-    const score =
-      rel.trust * 1.1 +
-      rel.respect * 0.9 +
-      state.player.streetReputation * 1.2 +
-      npc.learnedDealsCount * 12 -
-      rel.suspicion * 0.8 -
-      npc.failedDealsCount * 15;
-
-    if (
-      state.player.streetReputation < req.minStreetRep ||
-      rel.trust < req.minTrustWithSponsor ||
-      score < 58
-    ) {
+  const progress = getPromotionProgress(state, npcId);
+  if (progress) {
+    const missing = progress.requirements.filter((r) => !r.met).map((r) => r.label);
+    if (missing.length > 0) {
       return {
         ok: false,
-        message: `${npc.firstName} shakes his head: "Not yet. Prove you're reliable—build trust (need ${req.minTrustWithSponsor}+), handle real deals, and earn street standing (${req.minStreetRep}+)."`,
+        message: `${npc.firstName} shakes his head: "Not yet." Still needed: ${missing.join('; ')}.`,
       };
     }
+  }
 
+  // Case 1: Civilian -> Associate
+  if (state.player.rank === 'Civilian') {
     state.player.organizationId = org.id;
     state.player.rank = 'Associate';
     state.player.weeklyKickUpCents = org.weeklyKickUpAssociateCents;
@@ -261,18 +334,6 @@ export function requestFamilyAdvancement(
 
   // Case 2: Associate -> Soldier
   if (state.player.rank === 'Associate') {
-    const req = PROMOTION_REQUIREMENTS.Soldier;
-    if (
-      state.player.streetReputation < req.minStreetRep ||
-      rel.trust < req.minTrustWithSponsor ||
-      state.player.missedKickUpWeeks > 0
-    ) {
-      return {
-        ok: false,
-        message: `"Getting made isn't bought with one good week. Keep your envelopes clean, build trust (${req.minTrustWithSponsor}+), and earn street standing (${req.minStreetRep}+)."`,
-      };
-    }
-
     state.player.rank = 'Soldier';
     state.player.weeklyKickUpCents = org.weeklyKickUpSoldierCents;
     state.player.streetReputation = Math.min(100, state.player.streetReputation + 15);
@@ -290,24 +351,6 @@ export function requestFamilyAdvancement(
 
   // Case 3: Soldier -> Caporegime
   if (state.player.rank === 'Soldier') {
-    const req = PROMOTION_REQUIREMENTS.Caporegime;
-    const weeksPaid = state.player.weeksPaidKickUp ?? 0;
-    const totalDeals = Object.values(state.npcs)
-      .filter((n) => n.organizationId === org.id)
-      .reduce((sum, n) => sum + n.learnedDealsCount, 0);
-
-    if (
-      state.player.streetReputation < req.minStreetRep ||
-      rel.trust < req.minTrustWithSponsor ||
-      weeksPaid < req.minWeeksPaidKickUp ||
-      state.player.missedKickUpWeeks > 0
-    ) {
-      return {
-        ok: false,
-        message: `"Running a crew takes proven earnings and clean envelopes. Need ${req.minWeeksPaidKickUp} paid weeks (have ${weeksPaid}), trust ${req.minTrustWithSponsor}+, and street standing ${req.minStreetRep}+ (family deals logged: ${totalDeals})."`,
-      };
-    }
-
     state.player.rank = 'Caporegime';
     state.player.weeklyKickUpCents = ensureIntCents(org.weeklyKickUpSoldierCents * 1.6);
     state.player.streetReputation = Math.min(100, state.player.streetReputation + 18);

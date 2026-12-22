@@ -890,6 +890,8 @@ function runSingleDayTick(
         });
       } else if (org) {
         state.player.weeksPaidKickUp = (state.player.weeksPaidKickUp ?? 0) + 1;
+        // Each full envelope makes good one earlier short week, so a miss never blocks promotion for life.
+        state.player.missedKickUpWeeks = Math.max(0, state.player.missedKickUpWeeks - 1);
       }
       // Reset weekly counter for new week
       state.player.kickUpPaidThisWeekCents = 0;
