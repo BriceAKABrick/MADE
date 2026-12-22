@@ -1,3 +1,7 @@
+## Alpha 0.2.0 update
+
+Historical report below. Follow-up testing found concurrent save, import and recovery defects. See ALPHA_0_2_0_NPC_INTELLIGENCE_REPORT.md for corrections and limitations.
+
 # MADE: Chicago 1986 — Alpha 0.1.5 Persistence, Reliability & Performance Report
 
 **Version:** `Alpha 0.1.5`  

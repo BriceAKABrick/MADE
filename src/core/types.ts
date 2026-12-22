@@ -652,6 +652,7 @@ export interface NPCEmploymentRecord {
 }
 
 export interface NPCInventoryLot {
+  acquiredDay?: number;
   commodityId: CommodityId;
   quantity: number;
   avgCostCents: number;

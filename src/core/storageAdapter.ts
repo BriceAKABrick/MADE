@@ -15,6 +15,7 @@ export type StorageErrorCode =
   | 'permission_denied'
   | 'corrupted_record'
   | 'io_error'
+  | 'conflict'
   | 'aborted';
 
 export interface SaveSnapshotSummary {
@@ -85,7 +86,7 @@ export interface StorageAdapter {
     errorCode?: StorageErrorCode;
     error?: string;
   }>;
-  writeRecord(slot: SaveSlot, record: StoredSnapshotRecord): Promise<StorageWriteResult>;
+  writeRecord(slot: SaveSlot, record: StoredSnapshotRecord, backup?: StoredSnapshotRecord, expected?: SaveRecordMetadata | null): Promise<StorageWriteResult>;
   deleteRecord(slot: SaveSlot): Promise<StorageWriteResult>;
   deleteAll(): Promise<StorageWriteResult>;
   listMetadata(): Promise<{
@@ -107,7 +108,8 @@ const IDB_STORE = 'snapshots';
  * Fast, deterministic integrity fingerprint over authoritative simulation invariants.
  * Runs in <0.05ms without full JSON serialization on routine autosaves.
  */
-export function computeWorldChecksum(state: WorldState, revision: number, worldId: string): string {
+// Retain the original fingerprint only for reading existing snapshots.
+export function legacyWorldChecksum(state: WorldState, revision: number, worldId: string): string {
   const parts = [
     worldId,
     String(revision),
@@ -140,6 +142,15 @@ export function computeWorldChecksum(state: WorldState, revision: number, worldI
     hash = Math.imul(hash, 0x01000193);
   }
   return `fnv1a_${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+// Include nested data and collection contents, using the same JSON representation
+// for both structured-clone storage and the localStorage fallback.
+export function computeWorldChecksum(state: WorldState, revision: number, worldId: string): string {
+  const data = JSON.stringify([worldId, revision, state]);
+  let value = 0x811c9dc5;
+  for (let i = 0; i < data.length; i++) value = Math.imul(value ^ data.charCodeAt(i), 0x01000193);
+  return 'full1_' + (value >>> 0).toString(16).padStart(8, '0');
 }
 
 export function buildSnapshotSummary(state: WorldState): SaveSnapshotSummary {
@@ -356,7 +367,7 @@ export class IndexedDBStorageAdapter implements StorageAdapter {
     };
   }
 
-  async writeRecord(slot: SaveSlot, record: StoredSnapshotRecord): Promise<StorageWriteResult> {
+  async writeRecord(slot: SaveSlot, record: StoredSnapshotRecord, backup?: StoredSnapshotRecord, expected?: SaveRecordMetadata | null): Promise<StorageWriteResult> {
     try {
       const db = await this.openDB();
       return await new Promise<StorageWriteResult>((resolve) => {
@@ -367,9 +378,32 @@ export class IndexedDBStorageAdapter implements StorageAdapter {
           meta: { ...record.meta, slot },
           payload: record.payload,
         };
-        store.put(toStore);
-
-        tx.oncomplete = () => resolve({ ok: true });
+        let conflict = false;
+        const commit = () => {
+          try {
+            if (backup) store.put({ ...backup, slot: 'backup', meta: { ...backup.meta, slot: 'backup' } });
+            store.put(toStore);
+          } catch {
+            tx.abort();
+          }
+        };
+        // Compare inside the same read/write transaction, even without Web Locks.
+        if (expected === undefined) commit();
+        else {
+          const current = store.get(slot);
+          current.onsuccess = () => {
+            const actual = current.result?.meta;
+            if (expected === null ? current.result !== undefined :
+                actual?.worldId !== expected.worldId || actual?.revision !== expected.revision) {
+              conflict = true;
+              return;
+            }
+            commit();
+          };
+        }
+        tx.oncomplete = () => resolve(conflict
+          ? {ok:false, errorCode:'conflict', error:'Save changed in another tab. Reload before saving.'}
+          : {ok:true});
         tx.onerror = () => {
           const classified = classifyStorageError(tx.error);
           resolve({ ok: false, errorCode: classified.code, error: classified.message });
@@ -510,7 +544,7 @@ export class LocalStorageFallbackAdapter implements StorageAdapter {
     };
   }
 
-  async writeRecord(slot: SaveSlot, record: StoredSnapshotRecord): Promise<StorageWriteResult> {
+  async writeRecord(slot: SaveSlot, record: StoredSnapshotRecord, backup?: StoredSnapshotRecord): Promise<StorageWriteResult> {
     try {
       if (typeof window === 'undefined' || !window.localStorage) {
         return { ok: false, errorCode: 'unavailable', error: 'localStorage unavailable.' };
@@ -622,7 +656,7 @@ export class MemoryStorageAdapter implements StorageAdapter {
     };
   }
 
-  async writeRecord(slot: SaveSlot, record: StoredSnapshotRecord): Promise<StorageWriteResult> {
+  async writeRecord(slot: SaveSlot, record: StoredSnapshotRecord, backup?: StoredSnapshotRecord): Promise<StorageWriteResult> {
     if (this.faults.onWriteStart) {
       await this.faults.onWriteStart(slot, record);
     }

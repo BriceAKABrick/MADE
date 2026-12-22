@@ -196,7 +196,7 @@ export default function App() {
             void defaultSaveCoordinator.saveNow(next);
           }
         }
-      } else if (autostart && !loaded.corruptedBoth && !loaded.unsupportedFutureVersion) {
+      } else if (autostart && loaded.ok && !loaded.state && !loaded.corruptedBoth && !loaded.unsupportedFutureVersion) {
         const created = createNewWorld(
           {
             firstName: 'Vincent',
@@ -456,8 +456,11 @@ export default function App() {
   }, [showToast]);
 
   const handleClearSave = useCallback(async () => {
-    clockRef.current?.stop();
-    await defaultSaveCoordinator.deleteAllSaves();
+    const deleted = await defaultSaveCoordinator.deleteAllSaves();
+    if (!deleted.ok) {
+      showToast(deleted.error ?? 'Delete failed. Your current game is still open.', 'error');
+      return;
+    }
     worldRef.current = null;
     setSavedWorld(null);
     setWorld(null);

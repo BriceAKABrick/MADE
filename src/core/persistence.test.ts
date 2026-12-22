@@ -434,3 +434,77 @@ test('P10. SimulationClockController enforces single interval and rapid consecut
   }
   assert.equal(reconcileWorldEconomy(w).reconciliationDifferenceCents, 0);
 });
+
+async function sharedWorld() {
+  const adapter = new MemoryStorageAdapter();
+  const open = () => new SaveCoordinator({ adapter, legacySource:null, enableBroadcastChannel:false });
+  const first = open();
+  const world = makeWorld();
+  await first.commitNewWorld(world);
+  const second = open();
+  const copy = (await second.loadWorld()).state!;
+  return { adapter, open, first, second, world, copy };
+}
+
+test('P11 simultaneous writers cannot both commit the same revision', async () => {
+  const {first,second,world,copy,adapter} = await sharedWorld();
+  adapter.faults.writeDelayMs = 5;
+  copy.day = 9;
+  const results = await Promise.all([first.saveNow(world),second.saveNow(copy)]);
+  assert.equal(results.filter(r => r.ok).length, 1);
+  assert.equal(results.filter(r => r.conflict).length, 1);
+  assert.equal(adapter.peekRaw('primary')!.meta.revision, 2);
+});
+
+test('P12 a stale second tab cannot resurrect a deleted world', async () => {
+  const {first,second,copy,adapter} = await sharedWorld();
+  await first.deleteAllSaves();
+  assert.equal((await second.saveNow(copy)).conflict, true);
+  assert.equal(adapter.peekRaw('primary'), null);
+});
+
+test('P13 missing primary restores a verified backup', async () => {
+  const {first,open,adapter,world} = await sharedWorld();
+  await first.saveNow(world);
+  await adapter.deleteRecord('primary');
+  assert.equal((await open().loadWorld()).recoveredFromBackup,true);
+  assert.ok(adapter.peekRaw('primary'));
+});
+
+test('P14 failed recovery preserves the backup and reports a write failure', async () => {
+  const {first,open,adapter,world} = await sharedWorld();
+  await first.saveNow(world);
+  adapter.faults.corruptSlots = new Set(['primary']);
+  adapter.faults.failNextWrites = 1;
+  const result = await open().loadWorld();
+  assert.equal(result.ok,false);
+  assert.equal(result.status.phase,'error');
+  assert.ok(adapter.peekRaw('backup'));
+});
+
+test('P15 incomplete v3 import cannot replace the active world', async () => {
+  const {first,adapter,world} = await sharedWorld();
+  assert.equal((await first.importJson(JSON.stringify({...world,prison:undefined}))).ok,false);
+  assert.equal(adapter.peekRaw('primary')!.meta.revision,1);
+  assert.equal((await first.saveNow(world)).ok,true);
+});
+
+test('P16 nested NPC balance corruption triggers recovery', async () => {
+  const {first,open,adapter,world} = await sharedWorld();
+  await first.saveNow(world);
+  Object.values(adapter.peekRaw('primary')!.payload.npcs)[0].cashCents += 1;
+  assert.equal((await open().loadWorld()).recoveredFromBackup,true);
+});
+
+test('P17 existing v3 records gain missing NPC features immediately on load', async () => {
+  const {first,world,open} = await sharedWorld();
+  for (const n of Object.values(world.npcs)) {
+    delete n.needs;
+    delete n.employment;
+    delete n.schedule;
+    delete n.adaptivePrefs;
+  }
+  await first.saveNow(world);
+  const loaded = (await open().loadWorld()).state!;
+  for (const n of Object.values(loaded.npcs)) assert.ok(n.needs && n.employment && n.schedule && n.adaptivePrefs);
+});

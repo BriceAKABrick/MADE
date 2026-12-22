@@ -1,3 +1,7 @@
+## Alpha 0.2.0 update
+
+Employment changes remain rare. Full snapshot serialization needs handset profiling. See ALPHA_0_2_0_NPC_INTELLIGENCE_REPORT.md.
+
 # Known Issues & Current Limitations — MADE Alpha 0.1.4
 
 This document honestly tracks active limitations and planned follow-up work. No mock or placeholder systems are used to mask unbuilt features.

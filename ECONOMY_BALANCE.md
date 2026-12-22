@@ -1,3 +1,7 @@
+## Alpha 0.2.0 update
+
+NPCs clear aging inventory, stop buying equipment at capacity and evaluate funded vacancies. See the 0.2.0 report for activity and limitations.
+
 # MADE — Economy Balance & Calibration (`Alpha 0.1.3a`)
 
 ## 1. Accounting & Monetary Conservation Rules

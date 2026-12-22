@@ -1,3 +1,7 @@
+## Alpha 0.2.0 update
+
+Stage 2 corrections verified. See ALPHA_0_2_0_NPC_INTELLIGENCE_REPORT.md. The log below records the earlier interrupted session.
+
 # MADE: Chicago 1986 — Autonomous Overnight Development Progress
 
 **Started From:** `Alpha 0.1.4` (68/68 tests passing, `$0.00` economic reconciliation)  

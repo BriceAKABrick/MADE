@@ -1,3 +1,7 @@
+## Alpha 0.2.0 update
+
+World schema v3 remains supported. Optional NPC inventory acquiredDay tracks age. New snapshot checksums use full1_ with legacy fnv1a_ read support.
+
 # MADE — Save & World Data Schema (`Save Schema v3`)
 
 **Persistence Engine:** Browser `localStorage` (`made_chicago_1986_save_v1` + atomic backup key + manual JSON export/import)  

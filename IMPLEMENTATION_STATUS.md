@@ -1,3 +1,7 @@
+## Alpha 0.2.0 update
+
+Persistence and NPC corrections tested. 95 tests passing. Social graph pending.
+
 # MADE — Alpha 0.1 Implementation Status
 
 **Setting:** Chicago, Illinois — 1986  

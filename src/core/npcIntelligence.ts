@@ -821,7 +821,7 @@ export function evaluateAndManageNpcGoals(state: WorldState, npc: NPC): void {
       priority: 54 + Math.round((npc.personality.ambition + npc.personality.intelligence) * 0.18),
     });
   }
-  if (npc.cashCents > 75000 && npc.debtsCents === 0) {
+  if ((npc.storageCapacity ?? 10) < 28 && npc.cashCents > 75000 && npc.debtsCents === 0) {
     desired.push({
       type: 'purchase_asset',
       priority: 58 + Math.round((npc.personality.pride + npc.personality.ambition) * 0.16),
@@ -841,6 +841,9 @@ export function evaluateAndManageNpcGoals(state: WorldState, npc: NPC): void {
   for (const cand of desired) {
     if (activeCount >= MAX_NPC_ACTIVE_GOALS) break;
     if (activeTypes.has(cand.type)) continue;
+    // Give completed objectives a cooldown unless the need is urgent.
+    if (!['secure_employment','recover_hardship','debt_repayment'].includes(cand.type) && npc.goals.some(g => g.type === cand.type &&
+        g.completedDay != null && state.day - g.completedDay < 14)) continue;
     npc.goals.push(buildGoalForType(state, npc, cand.type, cand.priority));
     activeTypes.add(cand.type);
     activeCount += 1;
@@ -1151,6 +1154,26 @@ function recordNpcDecision(
  * adaptive preferences, and anti-repetition penalties, then executes the selected action
  * strictly within real economic limits.
  */
+// A solvent business can dedicate a lead position to an experienced broker.
+// Keep part of the daily envelope available for its remaining staff.
+function jobOffer(state: WorldState, id: string, applicant: string): number {
+  const b = state.businesses[id];
+  const n = state.npcs[applicant];
+  const standard = clamp(Math.round(b.dailyPayrollCents / Math.max(2,b.employeeCount)),4500,10500);
+  if (n.roleCategory !== 'broker' || (n.skillLevel ?? 0) < 75 ||
+      b.operatingFundsCents < 10 * (b.dailyPayrollCents + b.dailyRentCents)) return standard;
+  return Math.max(standard, Math.min(10500, Math.floor(b.dailyPayrollCents * 0.74)));
+}
+
+function hasPayrollOpening(state: WorldState, id: string, applicant: string): boolean {
+  const b = state.businesses[id];
+  const hired = Object.values(state.npcs).filter(n => n.id !== applicant && n.status === 'active' &&
+    n.employment?.employerType === 'business' && n.employment.employerId === id);
+  const committed = hired.reduce((sum,n) => sum + n.employment!.dailyWageCents, 0);
+  const offer = jobOffer(state,id,applicant);
+  return hired.length < b.employeeCount && committed + offer <= b.dailyPayrollCents;
+}
+
 export function runSingleNpcAutonomousDecision(
   state: WorldState,
   npc: NPC,
@@ -1200,7 +1223,10 @@ export function runSingleNpcAutonomousDecision(
     const sellableQty = Math.min(lot.quantity, maxBudgetQty, maxCapRoom);
     if (sellableQty <= 0) continue;
     const profitPerUnit = bidCents - lot.avgCostCents;
+    lot.acquiredDay ??= state.day;
+    const holdingLimit = 25 + Math.round(npc.personality.caution / 3);
     const willingToSell =
+      state.day - lot.acquiredDay >= holdingLimit ||
       profitPerUnit > 0 ||
       npc.housingStatus === 'precarious' ||
       needs.financialSecurity < 35 ||
@@ -1262,11 +1288,13 @@ export function runSingleNpcAutonomousDecision(
         repetitionPenalty('seek_employment') * 0.35,
       goalId: g?.id ?? null,
     });
-  } else if (emp.employerType === 'business' && npc.personality.ambition > 68 && emp.daysEmployed > 18) {
+  } else if ((emp.employerType === 'business' || npc.roleCategory === 'broker') &&
+      emp.daysEmployed > 18 && (npc.personality.ambition > 55 || emp.missedPaydays > 0) &&
+      Math.floor(state.day / 2) % 7 === npc.id.length % 7) {
     // Ambitious employed NPC occasionally evaluates better openings
     candidates.push({
       action: 'seek_employment',
-      score: 36 + npc.personality.ambition * 0.25 + prefs.careerConfidence * 0.4 - repetitionPenalty('seek_employment'),
+      score: 77 + npc.personality.ambition * 0.25 + prefs.careerConfidence * 0.4 - repetitionPenalty('seek_employment'),
       goalId: hasGoal('career_advancement')?.id ?? null,
     });
   }
@@ -1387,7 +1415,7 @@ export function runSingleNpcAutonomousDecision(
   }
 
   // 9. Purchase personal/trade asset
-  if (npc.cashCents >= safetyReserveCents + 45000 && npc.debtsCents === 0) {
+  if ((npc.storageCapacity ?? 10) < 28 && npc.cashCents >= safetyReserveCents + 45000 && npc.debtsCents === 0) {
     const g = hasGoal('purchase_asset');
     candidates.push({
       action: 'purchase_asset',
@@ -1434,26 +1462,20 @@ export function runSingleNpcAutonomousDecision(
           (b) =>
             b.isOpen &&
             b.ownerId !== npc.id &&
+            b.id !== emp.employerId &&
+            hasPayrollOpening(state, b.id, npc.id) &&
             b.operatingFundsCents >= (b.dailyPayrollCents + b.dailyRentCents) * 1.4
         )
         .sort((a, b) => {
-          const scoreA =
-            a.dailyPayrollCents / Math.max(1, a.employeeCount) +
-            (a.neighborhoodId === npc.neighborhoodId ? 2500 : 0);
-          const scoreB =
-            b.dailyPayrollCents / Math.max(1, b.employeeCount) +
-            (b.neighborhoodId === npc.neighborhoodId ? 2500 : 0);
+          const scoreA = jobOffer(state,a.id,npc.id) + (a.neighborhoodId === npc.neighborhoodId ? 200 : 0);
+          const scoreB = jobOffer(state,b.id,npc.id) + (b.neighborhoodId === npc.neighborhoodId ? 200 : 0);
           return scoreB - scoreA;
         });
 
       const currentWage = emp.employerType === 'unemployed' ? 0 : emp.dailyWageCents;
       const targetBiz = openBusinesses[0];
       if (targetBiz) {
-        const offeredWage = clamp(
-          Math.round(targetBiz.dailyPayrollCents / Math.max(2, targetBiz.employeeCount)),
-          4500,
-          10500
-        );
+        const offeredWage = jobOffer(state, targetBiz.id, npc.id);
         if (emp.employerType === 'unemployed' || offeredWage > currentWage + 1000 || emp.missedPaydays > 0) {
           emp.employerType = 'business';
           emp.employerId = targetBiz.id;
@@ -1686,6 +1708,7 @@ export function runSingleNpcAutonomousDecision(
                 commodityId: comm.id,
                 quantity: bestBuyCandidate.qty,
                 avgCostCents: bestBuyCandidate.askCents,
+                acquiredDay: state.day,
               });
             }
             metrics.totalAutonomousTrades += 1;

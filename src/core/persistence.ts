@@ -80,6 +80,23 @@ export function validateWorldState(data: unknown): WorldValidationResult {
   if (!obj.npcs || typeof obj.npcs !== 'object') {
     return { valid: false, reason: 'Missing NPC directory.' };
   }
+  if (obj.saveVersion !== undefined && (!Number.isInteger(obj.saveVersion) || obj.saveVersion < 1))
+    return { valid: false, reason: 'Invalid save version.' };
+  if (!obj.prison || typeof obj.prison.isImprisoned !== 'boolean' ||
+      !obj.settings || !Number.isFinite(obj.settings.realMinutesPerGameDay) ||
+      !obj.scheduled || !obj.businesses || !obj.organizations ||
+      ![obj.day, obj.hour, obj.minute, obj.rngState, obj.totalMinutesElapsed,
+        obj.lastRealTickEpochMs].every(Number.isSafeInteger) ||
+      ![obj.debts, obj.ledger, obj.inventory, obj.policeCases, obj.notifications,
+        obj.newspapers, obj.simulationLog].every(a => Array.isArray(a) && a.every(x => x && typeof x === 'object')) ||
+      !Object.values(obj.accounts).every(Number.isSafeInteger) ||
+      !COMMODITIES.every(c => Number.isSafeInteger(obj.market?.[c.id]?.currentPriceCents)) ||
+      !Object.keys(obj.npcs).length ||
+      !Object.values(obj.npcs).every(n => n && n.personality && Number.isSafeInteger(n.cashCents)
+        && Array.isArray(n.goals) && Array.isArray(n.memories) && obj.neighborhoods?.[n.neighborhoodId]) ||
+      !Object.values(obj.properties).every(p => p && typeof p.ownerId === 'string') ||
+      !Object.values(obj.businesses).every(b => b && obj.properties?.[b.propertyId] && Number.isSafeInteger(b.operatingFundsCents)))
+    return { valid: false, reason: 'Incomplete world, invalid finances or missing simulation records.' };
   return { valid: true };
 }
 

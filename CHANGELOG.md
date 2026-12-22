@@ -1,3 +1,7 @@
+## Alpha 0.2.0 update
+
+Fixed four NPC test references, added eight regression tests, protected save recovery and improved trading, goals and hiring.
+
 # Changelog — MADE (Chicago, 1986)
 
 All notable changes to **MADE** are documented in this file.

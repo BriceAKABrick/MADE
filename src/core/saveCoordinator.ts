@@ -22,6 +22,7 @@ import { cloneWorldState } from './simulationClock';
 import {
   buildSnapshotSummary,
   computeWorldChecksum,
+  legacyWorldChecksum,
   createDefaultBrowserStorageAdapter,
   estimateWorldByteSize,
   getBrowserLegacyStorageSource,
@@ -125,6 +126,18 @@ export interface SaveCoordinatorOptions {
   retryDelayMs?: number;
   tabId?: string;
   enableBroadcastChannel?: boolean;
+}
+
+// Hold a single origin-wide writer lock across read, revision check and commit.
+// In-memory adapters and non-browser test runners share a process queue.
+let localQueue = Promise.resolve();
+function serial<T>(operation: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request('made-world-storage-v1', operation);
+  }
+  const next = localQueue.then(operation);
+  localQueue = next.then(() => undefined, () => undefined);
+  return next;
 }
 
 export class SaveCoordinator {
@@ -305,7 +318,8 @@ export class SaveCoordinator {
     if (!validation.valid) {
       return { valid: false, validation, checksumOk: false };
     }
-    const expectedChecksum = computeWorldChecksum(
+    const checksum = record.meta.checksum.startsWith('fnv1a_') ? legacyWorldChecksum : computeWorldChecksum;
+    const expectedChecksum = checksum(
       record.payload,
       record.meta.revision,
       record.meta.worldId
@@ -342,6 +356,16 @@ export class SaveCoordinator {
    * - Corrupt primary + corrupt backup -> explicit recovery state without silent reset
    */
   async loadWorld(): Promise<LoadWorldResult> {
+    return serial(() => this.loadLocked()).catch(() => this.loadFailure('Could not read or migrate save. Original data retained.'));
+  }
+
+  private loadFailure(error: string): LoadWorldResult {
+    this.emitStatus({ phase: 'error', errorMessage: error, errorCode: 'io_error' });
+    return { ok: false, state: null, status: this.getStatus(), recoveredFromBackup: false,
+      migratedFromLegacy: false, corruptedBoth: false, error };
+  }
+
+  private async loadLocked(): Promise<LoadWorldResult> {
     this.emitStatus({ phase: 'loading', errorCode: null, errorMessage: null });
 
     const adapter = await this.getAdapter();
@@ -375,6 +399,8 @@ export class SaveCoordinator {
       adapter.readRecord('backup'),
     ]);
 
+    if (!primaryRead.ok && !primaryRead.corrupted)
+      return this.loadFailure(primaryRead.error ?? 'Primary storage read failed.');
     const backupCheck =
       backupRead.ok && backupRead.record
         ? this.verifyRecordIntegrity(backupRead.record)
@@ -409,9 +435,7 @@ export class SaveCoordinator {
 
       if (check.valid) {
         const loadedState =
-          primaryRead.record.payload.saveVersion < GAME_CONFIG.saveVersion
-            ? migrateWorldState(primaryRead.record.payload)
-            : cloneWorldState(primaryRead.record.payload);
+          migrateWorldState(primaryRead.record.payload);
         this.activeWorldId = primaryRead.record.meta.worldId;
         this.committedRevision = primaryRead.record.meta.revision;
         this.lastCommittedPrimaryRecord = primaryRead.record;
@@ -450,7 +474,7 @@ export class SaveCoordinator {
       primaryRead.corrupted ||
       (primaryRead.ok && primaryRead.record !== null && !this.verifyRecordIntegrity(primaryRead.record).valid);
 
-    if (primaryWasCorrupt && hasValidBackup && backupRead.record) {
+    if ((primaryWasCorrupt || !primaryRead.record) && hasValidBackup && backupRead.record) {
       const recovered = migrateWorldState(backupRead.record.payload);
       const nextRevision = Math.max(1, backupRead.record.meta.revision + 1);
       const now = Date.now();
@@ -470,7 +494,8 @@ export class SaveCoordinator {
         },
         payload: cloneWorldState(recovered),
       };
-      await adapter.writeRecord('primary', restoredRecord);
+      const result = await adapter.writeRecord('primary', restoredRecord);
+      if (!result.ok) return this.loadFailure(result.error ?? 'Recovery failed. Backup retained.');
 
       this.activeWorldId = restoredRecord.meta.worldId;
       this.committedRevision = nextRevision;
@@ -505,7 +530,9 @@ export class SaveCoordinator {
     }
 
     // If primary was missing (fresh IndexedDB), check legacy localStorage v1/v2/v3 for non-destructive migration
-    if (!primaryWasCorrupt) {
+    if (!backupRead.ok && !backupRead.corrupted)
+      return this.loadFailure(backupRead.error ?? 'Backup storage read failed.');
+    if (!primaryWasCorrupt && !backupRead.record && !backupRead.corrupted) {
       const legacySnapshots = readLegacyLocalStorageSnapshots(this.legacySource);
       for (const candidate of legacySnapshots) {
         const { validation, parsed } = this.parseLegacySnapshot(candidate.rawText);
@@ -596,7 +623,7 @@ export class SaveCoordinator {
           }
 
           // Also seed initial backup slot after verified migration
-          await adapter.writeRecord('backup', {
+          const seeded = await adapter.writeRecord('backup', {
             meta: { ...migratedRecord.meta, slot: 'backup' },
             payload: cloneWorldState(migrated),
           });
@@ -609,13 +636,13 @@ export class SaveCoordinator {
           this.emitStatus({
             phase: 'saved',
             hasSave: true,
-            hasBackup: true,
+            hasBackup: seeded.ok,
             worldId,
             revision,
             lastSavedEpochMs: now,
             byteSizeEstimate: migratedRecord.meta.byteSizeEstimate,
             summary: migratedRecord.meta.summary,
-            backupSummary: migratedRecord.meta.summary,
+            backupSummary: seeded.ok ? migratedRecord.meta.summary : null,
             recoveredFromBackup: candidate.sourceKey === 'backup',
             migratedFromLegacy: true,
             conflictRemoteMeta: null,
@@ -636,7 +663,7 @@ export class SaveCoordinator {
     }
 
     // Both primary and backup were corrupted
-    if (primaryWasCorrupt || backupRead.corrupted) {
+    if (primaryWasCorrupt || backupRead.corrupted || backupRead.record) {
       const msg =
         'Both primary and backup saves are corrupted and could not be verified. Your data was not silently wiped—import a JSON backup or start a New Life.';
       this.emitStatus({
@@ -686,11 +713,20 @@ export class SaveCoordinator {
    */
   async commitNewWorld(state: WorldState): Promise<SaveOperationResult> {
     this.invalidatePendingWrites('Superseded by new world creation.');
+    const priorId = this.activeWorldId;
+    const priorRevision = this.committedRevision;
+    const priorState = this.latestInMemoryWorld;
+    const generation = this.generation;
     this.activeWorldId = generateId('world');
     this.committedRevision = 0;
-    this.lastCommittedPrimaryRecord = null;
     this.latestInMemoryWorld = cloneWorldState(state);
-    return this.enqueueSave(state, { urgent: true, forceOverwriteConflict: true });
+    const result = await this.enqueueSave(state, { urgent: true, forceOverwriteConflict: true });
+    if (!result.ok && generation === this.generation) {
+      this.activeWorldId = priorId;
+      this.committedRevision = priorRevision;
+      this.latestInMemoryWorld = priorState;
+    }
+    return result;
   }
 
   /**
@@ -828,7 +864,11 @@ export class SaveCoordinator {
           continue;
         }
 
-        const result = await this.executeSingleCommit(req);
+        const result = await serial(() => this.executeSingleCommit(req)).catch((err): SaveOperationResult => {
+          const error = String(err);
+          this.emitStatus({phase:'error', errorCode:'io_error', errorMessage:error});
+          return {ok:false, revision:this.committedRevision, savedAtEpochMs:this.status.lastSavedEpochMs, error};
+        });
         for (const resolve of req.resolvers) {
           resolve(result);
         }
@@ -861,12 +901,20 @@ export class SaveCoordinator {
     this.emitStatus({ phase: 'saving', errorCode: null, errorMessage: null });
 
     // Multi-tab / stale-revision check BEFORE writing
+    const remotePrimary = await adapter.readMetadata('primary');
+    if (!remotePrimary.ok && !req.forceOverwriteConflict)
+      throw new Error('Cannot verify latest save revision. Retry after reloading.');
+    if (!remotePrimary.meta && this.committedRevision > 0 && !req.forceOverwriteConflict) {
+      const error = 'Save was removed in another tab. Reload before continuing.';
+      this.emitStatus({phase:'conflict', errorCode:'conflict', errorMessage:error});
+      return {ok:false, conflict:true, errorCode:'conflict', error,
+        revision:this.committedRevision, savedAtEpochMs:this.status.lastSavedEpochMs};
+    }
     if (!req.forceOverwriteConflict) {
-      const remotePrimary = await adapter.readMetadata('primary');
       if (remotePrimary.ok && remotePrimary.meta) {
         const remote = remotePrimary.meta;
         const isDifferentNewerWorld = remote.worldId !== req.worldId && this.committedRevision > 0;
-        const isNewerRevision = remote.worldId === req.worldId && remote.revision > this.committedRevision;
+        const isNewerRevision = remote.worldId === req.worldId && remote.revision !== this.committedRevision;
         if (isDifferentNewerWorld || isNewerRevision) {
           const msg = `Save blocked: another tab committed revision #${remote.revision} (Day ${remote.summary.day}). Reload latest save or choose Force Save in Settings.`;
           this.emitStatus({
@@ -900,6 +948,7 @@ export class SaveCoordinator {
     }
 
     // Preserve previous known-good committed primary snapshot into backup BEFORE overwriting primary
+    let pairedBackup: StoredSnapshotRecord | undefined;
     let backupSaved = this.status.hasBackup;
     let backupSummary = this.status.backupSummary;
     if (this.lastCommittedPrimaryRecord) {
@@ -909,7 +958,8 @@ export class SaveCoordinator {
           meta: { ...this.lastCommittedPrimaryRecord.meta, slot: 'backup' },
           payload: this.lastCommittedPrimaryRecord.payload,
         };
-        const bRes = await adapter.writeRecord('backup', backupRecord);
+        if (adapter.id === 'indexeddb') pairedBackup = backupRecord;
+        const bRes = pairedBackup ? {ok:true} : await adapter.writeRecord('backup', backupRecord);
         if (bRes.ok) {
           backupSaved = true;
           backupSummary = backupRecord.meta.summary;
@@ -917,7 +967,7 @@ export class SaveCoordinator {
       }
     }
 
-    const nextRevision = this.committedRevision + 1;
+    const nextRevision = Math.max(this.committedRevision, remotePrimary.meta?.revision ?? 0) + 1;
     const savedAtEpochMs = Date.now();
     const payloadToWrite = cloneWorldState(req.state);
     payloadToWrite.saveVersion = GAME_CONFIG.saveVersion;
@@ -957,12 +1007,12 @@ export class SaveCoordinator {
         };
       }
 
-      const writeRes = await adapter.writeRecord('primary', record);
+      const writeRes = await adapter.writeRecord('primary', record, pairedBackup, remotePrimary.ok ? remotePrimary.meta : undefined);
       if (writeRes.ok) {
         // Check generation one final time: if delete occurred while write was finishing in IDB,
         // immediately delete the accidentally written record so deleted world NEVER resurrects!
         if (req.generation !== this.generation) {
-          await adapter.deleteAll();
+          // A queued delete or replacement owns cleanup under the same lock.
           return {
             ok: false,
             revision: this.committedRevision,
@@ -1007,6 +1057,11 @@ export class SaveCoordinator {
         };
       }
 
+      if (writeRes.errorCode === 'conflict') {
+        this.emitStatus({phase:'conflict',errorCode:'conflict',errorMessage:writeRes.error ?? 'Reload the latest save.'});
+        return {ok:false,conflict:true,errorCode:'conflict',error:writeRes.error,
+          revision:this.committedRevision,savedAtEpochMs:this.status.lastSavedEpochMs};
+      }
       lastErr = { code: writeRes.errorCode, message: writeRes.error };
       if (writeRes.errorCode === 'quota_exceeded' || writeRes.errorCode === 'permission_denied') {
         break;
@@ -1118,7 +1173,13 @@ export class SaveCoordinator {
       };
     }
 
-    const migrated = migrateWorldState(parsed as WorldState);
+    let migrated: WorldState;
+    try {
+      migrated = migrateWorldState(parsed as WorldState);
+      if (!validateWorldState(migrated).valid) throw new Error();
+    } catch {
+      return {ok:false, error:'Incomplete save. Existing world preserved.'};
+    }
     const saveRes = await this.commitNewWorld(migrated);
     if (!saveRes.ok) {
       return {
@@ -1139,13 +1200,27 @@ export class SaveCoordinator {
    */
   async deleteAllSaves(): Promise<StorageWriteResult> {
     this.invalidatePendingWrites('World save deleted by user.');
+    return serial(() => this.deleteLocked());
+  }
+
+  private async deleteLocked(): Promise<StorageWriteResult> {
+    const adapter = await this.getAdapter();
+    const remote = await adapter.readMetadata('primary');
+    if (remote.meta && this.committedRevision > 0 && (remote.meta.worldId !== this.activeWorldId ||
+        remote.meta.revision !== this.committedRevision)) {
+      const error = 'Another tab changed this world. Reload before deleting.';
+      this.emitStatus({phase:'conflict',errorCode:'conflict',errorMessage:error});
+      return {ok:false,errorCode:'conflict',error};
+    }
+    const res = await adapter.deleteAll();
+    if (!res.ok) {
+      this.emitStatus({phase:'error', errorMessage:res.error ?? 'Delete failed.'});
+      return res;
+    }
     this.activeWorldId = null;
     this.committedRevision = 0;
     this.lastCommittedPrimaryRecord = null;
     this.latestInMemoryWorld = null;
-
-    const adapter = await this.getAdapter();
-    const res = await adapter.deleteAll();
 
     // Also clear legacy localStorage keys so deleted save does not silently re-migrate on reload
     if (this.legacySource) {

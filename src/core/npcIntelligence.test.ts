@@ -162,7 +162,7 @@ test('N3: NPC adapts when opportunity disappears (employer business permanently 
 
 test('N4: Financial hardship drives recovery response, obligation shortfalls & debt tracking', () => {
   const w = makeWorld(860204);
-  const npc = Object.values(w.npcs).find((n) => n.status === 'active' && n.roleCategory === 'worker')!;
+  const npc = Object.values(w.npcs).find((n) => n.status === 'active' && n.roleCategory === 'broker')!;
   // Put NPC into acute hardship with tiny cash and real obligations
   const drained = npc.cashCents - 1000;
   npc.cashCents = 1000;
@@ -196,7 +196,7 @@ test('N5: Autonomous commerce obeys finite market stock, NPC storage capacity & 
   const rng = new SeededRNG(332211);
 
   for (let d = 0; d < 45; d++) {
-    advanceGameMinutes(w, 24 * 60);
+    advanceSimulationTime(w, 24 * 60);
     const heldUnits = (broker.inventory ?? []).reduce((s, l) => s + l.quantity, 0);
     assert.ok(
       heldUnits <= (broker.storageCapacity ?? 6),
@@ -219,7 +219,7 @@ test('N5: Autonomous commerce obeys finite market stock, NPC storage capacity & 
 test('N6: Adaptive preferences learn from outcomes and stay strictly bounded & reversible', () => {
   const w = makeWorld(860206);
   for (let d = 0; d < 90; d++) {
-    advanceTime(w, 24 * 60);
+    advanceSimulationTime(w, 24 * 60);
   }
   let anyLearned = false;
   for (const npc of Object.values(w.npcs)) {
@@ -260,7 +260,7 @@ test('N8: Multi-seed 365-day autonomous world evolution preserves $0.00 reconcil
   for (const seed of [198601, 198602, 198603]) {
     const w = makeWorld(seed);
     for (let day = 1; day <= 365; day++) {
-      advanceTime(w, 24 * 60);
+      advanceSimulationTime(w, 24 * 60);
       if (day === 1 || day === 7 || day === 30 || day === 90 || day === 365) {
         const rec = reconcileWorldEconomy(w);
         assert.equal(
@@ -294,4 +294,15 @@ test('N9: Single NPC decision helper works deterministically without arbitrary m
   assert.ok(res.action.length > 0);
   const afterRec = reconcileWorldEconomy(w);
   assert.equal(afterRec.reconciliationDifferenceCents, 0);
+});
+
+test('N10 fully upgraded traders stop purchasing storage and continue trading in year two', () => {
+  const w = makeWorld(19861014);
+  for (const npc of Object.values(w.npcs)) npc.storageCapacity = 28;
+  advanceSimulationTime(w,365*1440);
+  const trades = w.npcSimulationMetrics!.totalAutonomousTrades;
+  advanceSimulationTime(w,365*1440);
+  assert.ok(w.npcSimulationMetrics!.totalAutonomousTrades > trades);
+  assert.equal(w.npcSimulationMetrics!.actionCounts.purchase_asset ?? 0,0);
+  assert.equal(reconcileWorldEconomy(w).reconciliationDifferenceCents,0);
 });

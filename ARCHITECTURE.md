@@ -1,3 +1,7 @@
+## Alpha 0.2.0 update
+
+SaveCoordinator uses Web Locks and checks world identity and revision. IndexedDB commits primary and prior backup in one transaction during routine saves.
+
 # MADE — Architecture Overview (`Alpha 0.1.4`)
 
 ## Module Separation
