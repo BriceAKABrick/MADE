@@ -1,0 +1,36 @@
+.wl,header.vintage-leather,nav.vintage-leather{
+  background:linear-gradient(100deg,#061b16,#0b3023 55%,#051b15);
+  color:#fff0cc;border-color:#c59e51;font-family:Georgia,serif
+}
+header.vintage-leather button{background:#041b1599;border-color:#a88e50a1;border-radius:5px}
+header.vintage-leather>div>div>div:nth-child(2) span:first-child{font: bold 26px Georgia;letter-spacing:.04em;color:#fff1cb}
+header.vintage-leather>div>button div span{font-family:Georgia,serif;font-size:14px}
+header.vintage-leather>div>button div:first-child span:first-child{font-weight:bold;font-size:18px}
+nav.vintage-leather button{color:#f2ddb6;border-right:1px solid #ad92566b}
+nav.vintage-leather button[aria-current]{color:#ffce61;background:#00130e77}
+nav.vintage-leather button span{font:600 14px Georgia;letter-spacing:.02em;text-transform:capitalize}
+.wl{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.wl button{cursor:pointer;min-height:44px}
+.wl-view{flex:1;position:relative;min-height:0;overflow:hidden;touch-action:none;user-select:none;cursor:grab}
+.wl-view:active{cursor:grabbing}
+.wl-art{position:absolute;background:url(/west-loop.webp) center/cover}
+.wl-view:after{content:'';position:absolute;inset:0;box-shadow:inset 0 0 42px #09061699;pointer-events:none}
+.wl-view button,.wl-pin span,.wl-pin strong{display:flex;align-items:center;justify-content:center;gap:6px;border:1px solid #f4cc6d;background:#041b15f2;color:#ffe4a0;box-shadow:0 2px 5px #0009;border-radius:7px}
+.wl-view .wl-pin{position:absolute;transform:translate(-50%,-50%);flex-direction:column;min-width:44px;background:none;border:0;box-shadow:none;gap:2px}
+.wl-pin span{border-radius:50%;width:37px;height:37px}
+.wl-pin strong{padding:3px 9px;font-size:14px;white-space:nowrap}
+.wl-atlas,.wl-tools{position:absolute;z-index:1;top:12px}
+.wl-atlas{left:12px;padding:0 12px;font-size:17px;font-weight:bold;border-radius:25px!important}
+.wl-tools{right:10px;display:grid;gap:5px}
+.wl-tools button{width:44px}
+.wl-panel{padding:9px 16px 13px;margin:5px;outline:1px solid #dfb351;outline-offset:-1px;border:3px double #b29652;border-radius:10px;max-height:49%;overflow:auto}
+.wl-title,.wl-price,.wl-actions{display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px}
+.wl-title{text-align:left;font:bold clamp(21px,6vw,28px)/1.08 Georgia}
+.wl-title em{display:block;font:italic 14px Georgia;margin-top:3px;color:#e7cf9f}
+.wl-price{border-block:1px solid #b39752;padding:8px 0;margin-top:7px;font:14px Georgia}
+.wl-price b:last-child{white-space:nowrap;color:#ffde90;font-size:16px}
+.wl-actions{margin-top:10px}
+.wl-actions button{flex:1;border:1px solid #d6ac53;border-radius:7px;font:bold clamp(15px,4vw,19px) Georgia;background:#02171088}
+.wl-actions button:last-child{flex:1.3;background:linear-gradient(#ffe095,#c59232);color:#14130d;box-shadow:inset 0 0 0 2px #fff2ad44}
+@media(min-width:760px){.wl-panel{position:absolute;bottom:8px;left:8px;width:390px;background:#062218f7}.wl{position:relative}}
+@media(max-height:610px){.wl-panel{padding:4px 10px}.wl-tools{grid-template-columns:repeat(2,44px)}.wl-price,.wl-actions{margin-top:3px}.wl-price{padding:3px 0}}

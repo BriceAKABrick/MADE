@@ -5,6 +5,7 @@
  * overlapping marker disambiguation, accessible property search list, and dynamic bottom sheet dossier.
  */
 
+import {WestLoop} from './WestLoop';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
@@ -219,6 +220,8 @@ export function CityMapScreen({
   onAdvanceTimeHours,
   onOpenNpcDossier,
 }: CityMapScreenProps) {
+  const [street,setStreet]=useState(()=>!selectedPropertyId || world.properties[selectedPropertyId]?.neighborhoodId==='west_loop');
+  const [sheet,setSheet]=useState<'closed'|'review'|'property'>('closed');
   // Interactive pan/zoom viewport state in 1000x1000 SVG coordinate space
   const [camera, setCamera] = useState<MapCamera>(() => getDefaultMapCamera());
   const cameraRef = useRef<MapCamera>(camera);
@@ -272,7 +275,7 @@ export function CityMapScreen({
     }
     window.addEventListener('resize', updateSize);
     return () => window.removeEventListener('resize', updateSize);
-  }, []);
+  }, [street]);
 
   // Keep reviewingOfferQty strictly synchronized with live offer validity & available stock
   const activeOfferId = selectedProperty?.activeOffer?.id ?? null;
@@ -590,11 +593,45 @@ export function CityMapScreen({
       .reduce((sum, lot) => sum + lot.quantity, 0);
   }, [world.inventory, selectedProperty]);
 
+  const enterDistrict=()=>{
+    activePointersRef.current.clear();
+    dragSessionRef.current=null;
+    pinchSessionRef.current=null;
+    setIsDragging(false);
+    setShowResultsList(false);
+    setClusterCandidates(null);
+    setSheet('closed');
+    onSelectProperty(null);
+    setStreet(true);
+  };
+  useEffect(()=>{
+    if(street || selectedPropertyId || camera.zoom<2.7)return;
+    const x=(500-camera.pan.x)/camera.zoom;
+    const y=(500-camera.pan.y)/camera.zoom;
+    if(x>346 && x<515 && y>372 && y<504)enterDistrict();
+  },[camera,street,selectedPropertyId]);
+  useEffect(()=>{
+    if(street && sheet==='review')document.getElementById('street-review')?.scrollIntoView({block:'start'});
+  },[street,sheet,selectedPropertyId]);
+
   const shouldShowSearchDrawer = showResultsList;
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden bg-[#1D1510]">
-      {/* Left/Main Interactive Vintage Chicago Street Atlas */}
+      {street ? <WestLoop world={world} initial={selectedPropertyId}
+        onAtlas={()=>{
+          commitCamera(centerMapOnPoint(446,425,1.5));
+          setStreet(false);
+          setSheet('closed');
+          onSelectProperty(null);
+        }}
+        details={(id,review)=>{
+          openProperty(world.properties[id]);
+          if(review)setReviewingOfferQty(1);
+          setSheet(review?'review':'property');
+        }}
+        negotiate={onNegotiatePropertyOffer}
+      /> : (
       <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
         {/* Compact Atlas Controls Toolbar (Mobile-Friendly 44px Targets, Zero Horizontal Overflow) */}
         <div className="shrink-0 bg-[#24140F]/95 border-b border-[#B99254]/35 px-2.5 sm:px-3 py-1.5 flex flex-col gap-1 z-10">
@@ -1309,20 +1346,20 @@ export function CityMapScreen({
               <button
                 type="button"
                 onClick={() => {
-                  const depot = world.properties['prop_west_loop_depot'];
-                  if (depot) openProperty(depot, true);
+                  enterDistrict();
                 }}
                 className="min-h-[36px] px-1.5 -my-1 underline text-[#D2B47A] hover:text-[#F2E3C5]"
               >
-                West Loop Depot
+                Enter West Loop
               </button>
             </div>
           </div>
         </div>
       </div>
 
+      )}
       {/* Right Desk Folio (Desktop) / Contextual Vintage Paper Bottom Sheet (Mobile, strictly inside <main> above BottomNav) */}
-      <aside
+      {(!street||sheet!=='closed')&& <aside
         aria-label="Selected Chicago Property Dossier"
         data-testid="property-dossier-sheet"
         className={`${
@@ -1353,7 +1390,7 @@ export function CityMapScreen({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onSelectProperty(null)}
+                  onClick={() => {setSheet('closed');onSelectProperty(null)}}
                   aria-label="Close property dossier"
                   className="min-w-[44px] min-h-[44px] shrink-0 flex items-center justify-center text-[#261B16] hover:bg-[#261B16]/10 border border-[#261B16]/35 bg-[#F2E3C5]/70"
                 >
@@ -1421,7 +1458,7 @@ export function CityMapScreen({
                 const totalCost = qty * offer.unitPriceCents;
 
                 return (
-                  <div className="bg-[#F2E3C5] border border-[#261B16]/35 p-3.5 space-y-3">
+                  <div id="street-review" className="bg-[#F2E3C5] border border-[#261B16]/35 p-3.5 space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <span className="font-typewriter text-[10px] uppercase tracking-wider text-[#651D20] block">
@@ -1798,7 +1835,7 @@ export function CityMapScreen({
             )}
           </div>
         )}
-      </aside>
+      </aside>}
     </div>
   );
 }

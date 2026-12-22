@@ -14,7 +14,7 @@ import type {
 
 export const GAME_CONFIG = {
   saveVersion: 3,
-  appVersionLabel: 'Alpha 0.2.0',
+  appVersionLabel: 'Alpha 0.2.1',
   startYear: 1986,
   startMonthIndex: 9, // October (0-indexed)
   startDayOfMonth: 14, // Tuesday, Oct 14, 1986
@@ -508,4 +508,3 @@ export const POSSESSIONS_CATALOG: PossessionCatalogItem[] = [
     description: 'Discreet heirloom timepiece respected by Loop brokers, restaurant owners, and Capos alike.',
   },
 ];
-
