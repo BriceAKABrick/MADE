@@ -1,0 +1,6 @@
+{
+  "name": "MADE — Chicago 1986",
+  "description": "A hardcore single-player Mafia management and life simulator set in a persistent 1986 Chicago underworld.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

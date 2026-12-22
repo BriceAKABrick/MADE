@@ -1,0 +1,1001 @@
+/**
+ * MADE — Chicago 1986 (Alpha 0.1)
+ * Main Application Shell, Authoritative State Controller & Persistence Bridge.
+ */
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { BottomNav, type MainTab } from './components/BottomNav';
+import { CharacterCreation } from './components/CharacterCreation';
+import { CityMapScreen } from './components/CityMapScreen';
+import { LedgerScreen } from './components/LedgerScreen';
+import { LifeScreen } from './components/LifeScreen';
+import { InboxModal, NewspaperModal, SettingsModal } from './components/Modals';
+import { PeopleScreen } from './components/PeopleScreen';
+import { PrisonScreen } from './components/PrisonScreen';
+import { TitleScreen } from './components/TitleScreen';
+import { TopHeader } from './components/TopHeader';
+import { audioEngine } from './core/audio';
+import { acceptContractFromNpc, completeContract } from './core/contracts';
+import {
+  acceptEmployment,
+  buyCommodity,
+  buyPossession,
+  payFamilyKickUp,
+  purchaseProperty,
+  repayDebt,
+  restockPlayerBusiness,
+  sellCommodity,
+  transferBankFunds,
+  withdrawBusinessFunds,
+  workCurrentShift,
+} from './core/economy';
+import { recordTransaction } from './core/money';
+import {
+  converseWithNPC,
+  evaluateNegotiationMove,
+  requestFamilyAdvancement,
+  startNegotiation,
+} from './core/npcEngine';
+import {
+  clearLocalSave,
+  importWorldJson,
+  loadWorldLocally,
+  saveWorldLocally,
+} from './core/persistence';
+import {
+  advanceSimulationTime,
+  continueNewCharacterInExistingWorld,
+  enterPrison,
+  performPrisonRoutine,
+  postBail,
+  processOfflineCatchUp,
+  restAtApartment,
+  retainDefenseAttorney,
+  trainSkill,
+  triggerTestPoliceCaseAndWarrant,
+} from './core/simulation';
+import type { CommodityId, NegotiationSession, WorldState } from './core/types';
+import { type CharacterCreationInput, createNewWorld } from './core/worldGen';
+
+type AppScreen = 'title' | 'character_creation' | 'playing';
+
+function cloneState(state: WorldState): WorldState {
+  return JSON.parse(JSON.stringify(state)) as WorldState;
+}
+
+export default function App() {
+  const [savedWorld, setSavedWorld] = useState<WorldState | null>(() => {
+    const loaded = loadWorldLocally();
+    return loaded.state;
+  });
+
+  const [screen, setScreen] = useState<AppScreen>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      return 'playing';
+    }
+    return 'title';
+  });
+
+  const [world, setWorld] = useState<WorldState | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const loaded = loadWorldLocally();
+    if (loaded.state) {
+      const next = cloneState(loaded.state);
+      processOfflineCatchUp(next, Date.now());
+      return next;
+    }
+    if (params.get('autostart') === '1') {
+      const created = createNewWorld({
+        firstName: 'Vincent',
+        lastName: 'Bellucci',
+        nickname: 'Vinny',
+        gender: 'Male',
+        age: 28,
+        backgroundId: 'bookkeeper',
+        homeNeighborhoodId: 'west_loop',
+        strengthTrait: 'Sharp Memory for Figures',
+        weaknessTrait: 'Slow to Trust',
+        portraitId: 'broker',
+        seed: 19861014,
+      });
+      saveWorldLocally(created);
+      return created;
+    }
+    return null;
+  });
+
+  const worldRef = useRef<WorldState | null>(world);
+  worldRef.current = world;
+
+  const [activeTab, setActiveTab] = useState<MainTab>('city');
+  const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'prop_west_loop_depot' : null
+  );
+  const [selectedNpcId, setSelectedNpcId] = useState<string | null>('npc_romano_broker');
+  const [activeNegotiation, setActiveNegotiation] = useState<NegotiationSession | null>(null);
+  const [lastDialogueNote, setLastDialogueNote] = useState<string | null>(null);
+  const [showNewspaper, setShowNewspaper] = useState(false);
+  const [showInbox, setShowInbox] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [isSuccessionMode, setIsSuccessionMode] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    text: string;
+    tone: 'info' | 'success' | 'error';
+  } | null>(null);
+
+  // Mirror state machine to document.body.dataset.state
+  useEffect(() => {
+    document.body.dataset.state =
+      screen === 'title' ? 'title' : showSettings ? 'paused' : 'playing';
+  }, [screen, showSettings]);
+
+  // Configure procedural audio engine
+  useEffect(() => {
+    audioEngine.configure({ muted, sfxVolume: 0.55 });
+  }, [muted]);
+
+  // Show feedback banner briefly (never render empty toast strips)
+  const showToast = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    if (!text || !text.trim()) return;
+    setFeedbackBanner({ text: text.trim(), tone });
+  }, []);
+
+  useEffect(() => {
+    if (!feedbackBanner) return;
+    const t = window.setTimeout(() => setFeedbackBanner(null), 5200);
+    return () => window.clearTimeout(t);
+  }, [feedbackBanner]);
+
+  // Open Inbox automatically if returning after offline progression produced a "WHILE YOU WERE AWAY" summary
+  useEffect(() => {
+    if (screen === 'playing' && world?.pendingReturnSummary) {
+      setShowInbox(true);
+    }
+  }, [screen, world?.pendingReturnSummary]);
+
+  // Global keyboard shortcuts (Esc to close modals, M to mute)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (showNewspaper) setShowNewspaper(false);
+        else if (showInbox) setShowInbox(false);
+        else if (showSettings) setShowSettings(false);
+        else if (activeNegotiation) setActiveNegotiation(null);
+      } else if (e.key.toLowerCase() === 'm' && screen === 'playing') {
+        setMuted((m) => !m);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showNewspaper, showInbox, showSettings, activeNegotiation, screen]);
+
+  // Authoritative simulation clock tick (default 1 real min = 24 in-game mins -> tick every 15s = +6 game mins)
+  useEffect(() => {
+    if (screen !== 'playing' || !world) return;
+    const interval = window.setInterval(() => {
+      const current = worldRef.current;
+      if (!current || current.prison.isImprisoned) return;
+      const next = cloneState(current);
+      const gameMinsPerTick = Math.max(
+        2,
+        Math.round((1440 / Math.max(10, next.settings.realMinutesPerGameDay)) * 0.25)
+      );
+      advanceSimulationTime(next, gameMinsPerTick);
+      next.lastRealTickEpochMs = Date.now();
+      saveWorldLocally(next);
+      worldRef.current = next;
+      setWorld(next);
+      setSavedWorld(next);
+    }, 15_000);
+    return () => window.clearInterval(interval);
+  }, [screen, Boolean(world)]);
+
+  // Synchronous atomic state mutation + immediate local save helper
+  // Running mutator synchronously ensures React 19 callers immediately read result messages & sessions.
+  const mutateWorld = useCallback((mutator: (draft: WorldState) => void) => {
+    const current = worldRef.current;
+    if (!current) return;
+    const draft = cloneState(current);
+    mutator(draft);
+    draft.lastRealTickEpochMs = Date.now();
+    saveWorldLocally(draft);
+    worldRef.current = draft;
+    setWorld(draft);
+    setSavedWorld(draft);
+  }, []);
+
+  // Character creation handler (new world OR persistent-world succession)
+  const handleCreateCharacter = (input: CharacterCreationInput) => {
+    if (isSuccessionMode && worldRef.current) {
+      let successorName = input.firstName;
+      let currentDay = worldRef.current.day;
+      mutateWorld((draft) => {
+        continueNewCharacterInExistingWorld(draft, input);
+        successorName = draft.player.firstName;
+        currentDay = draft.day;
+      });
+      setIsSuccessionMode(false);
+      setSelectedPropertyId(window.innerWidth >= 1024 ? 'prop_west_loop_depot' : null);
+      setSelectedNpcId('npc_romano_broker');
+      setActiveTab('city');
+      setScreen('playing');
+      audioEngine.playStampThud();
+      showToast(
+        `Day ${currentDay}: ${successorName} steps into ongoing Chicago. Prior life archived to the Hall of Records.`,
+        'success'
+      );
+      return;
+    }
+
+    const fresh = createNewWorld(input, Date.now());
+    saveWorldLocally(fresh);
+    worldRef.current = fresh;
+    setWorld(fresh);
+    setSavedWorld(fresh);
+    setSelectedPropertyId(window.innerWidth >= 1024 ? 'prop_west_loop_depot' : null);
+    setSelectedNpcId('npc_romano_broker');
+    setActiveTab('city');
+    setScreen('playing');
+    audioEngine.playStampThud();
+    showToast(
+      `Welcome to Chicago, ${fresh.player.firstName}. Inspect West Loop Depot or check The Chicago Record.`,
+      'success'
+    );
+  };
+
+  const handleContinue = () => {
+    const loaded = loadWorldLocally();
+    if (!loaded.state) {
+      setScreen('character_creation');
+      return;
+    }
+    const next = cloneState(loaded.state);
+    processOfflineCatchUp(next, Date.now());
+    saveWorldLocally(next);
+    worldRef.current = next;
+    setWorld(next);
+    setSavedWorld(next);
+    setSelectedPropertyId(window.innerWidth >= 1024 ? 'prop_west_loop_depot' : null);
+    setScreen('playing');
+    audioEngine.playPaperTurn();
+  };
+
+  // Property & Economy Handlers
+  const handleExecuteOfferDirect = (propertyId: string, quantity: number) => {
+    if (!world) return;
+    const prop = world.properties[propertyId];
+    const offer = prop?.activeOffer;
+    if (!prop || !offer) return;
+    const broker = world.npcs[offer.brokerNpcId];
+    const brokerName = broker ? `${broker.firstName} ${broker.lastName}` : prop.ownerName;
+
+    let resultMsg = '';
+    let succeeded = false;
+    mutateWorld((draft) => {
+      const res =
+        offer.side === 'sell_to_player'
+          ? buyCommodity(draft, {
+              commodityId: offer.commodityId,
+              quantity,
+              unitPriceCents: offer.unitPriceCents,
+              sellerId: offer.brokerNpcId,
+              sellerName: brokerName,
+              propertyId: prop.id,
+              isUnderground: offer.isUnderground,
+              heatImpact: offer.heatImpact,
+            })
+          : sellCommodity(draft, {
+              commodityId: offer.commodityId,
+              quantity,
+              unitPriceCents: offer.unitPriceCents,
+              buyerId: offer.brokerNpcId,
+              buyerName: brokerName,
+              propertyId: prop.id,
+              isUnderground: offer.isUnderground,
+              heatImpact: offer.heatImpact,
+            });
+      resultMsg = res.message;
+      succeeded = res.ok;
+    });
+
+    if (succeeded) {
+      audioEngine.playCashRegister();
+      showToast(resultMsg, 'success');
+    } else {
+      showToast(resultMsg, 'error');
+    }
+  };
+
+  const handleNegotiatePropertyOffer = (propertyId: string, quantity: number) => {
+    if (!world) return;
+    const prop = world.properties[propertyId];
+    const offer = prop?.activeOffer;
+    if (!prop || !offer) return;
+
+    const session = startNegotiation(world, {
+      npcId: offer.brokerNpcId,
+      kind: offer.side === 'sell_to_player' ? 'trade_buy' : 'trade_sell',
+      propertyId: prop.id,
+      commodityId: offer.commodityId,
+      quantity,
+      basePriceCents: offer.unitPriceCents,
+      isUnderground: offer.isUnderground,
+      heatImpact: offer.heatImpact,
+    });
+    if (session) {
+      audioEngine.playPaperTurn();
+      setSelectedNpcId(offer.brokerNpcId);
+      setActiveNegotiation(session);
+      setActiveTab('people');
+    }
+  };
+
+  const handleApplyForJob = (propertyId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = acceptEmployment(draft, propertyId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playStampThud();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleWorkShift = () => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = workCurrentShift(draft);
+      msg = res.message;
+      ok = res.ok;
+      if (res.ok && res.hoursWorked > 0) {
+        advanceSimulationTime(draft, res.hoursWorked * 60);
+      }
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handlePurchaseProperty = (propertyId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = purchaseProperty(draft, propertyId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playStampThud();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleRestAtHome = () => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = restAtApartment(draft, 8);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playPaperTurn();
+    showToast(msg, ok ? 'info' : 'error');
+  };
+
+  const handleAdvanceTimeHours = (hours: number) => {
+    mutateWorld((draft) => {
+      advanceSimulationTime(draft, hours * 60);
+    });
+    audioEngine.playPaperTurn();
+    showToast(`Advanced Chicago clock by ${hours} hour(s).`, 'info');
+  };
+
+  const handleAdvanceDay = () => {
+    mutateWorld((draft) => {
+      const minsTo8am = ((24 - draft.hour + 8) % 24 || 24) * 60 - draft.minute;
+      advanceSimulationTime(draft, Math.max(60, minsTo8am));
+    });
+    audioEngine.playPaperTurn();
+    showToast('Morning arrived. New edition of The Chicago Record is available.', 'info');
+  };
+
+  const handleTrainSkill = (
+    skill: 'accounting' | 'negotiation' | 'legal' | 'endurance' | 'observation'
+  ) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = trainSkill(draft, skill);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playTypewriterKey();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  // Ledger Handlers
+  const handleBankTransfer = (direction: 'deposit' | 'withdraw', amountCents: number) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = transferBankFunds(draft, direction, amountCents);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleRepayDebt = (debtId: string, amountCents: number) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = repayDebt(draft, debtId, amountCents);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handlePayKickUp = (amountCents: number) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = payFamilyKickUp(draft, amountCents);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playStampThud();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleMarketBuy = (commodityId: CommodityId, qty: number) => {
+    if (!world) return;
+    const comm = world.market[commodityId];
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = buyCommodity(draft, {
+        commodityId,
+        quantity: qty,
+        unitPriceCents: comm.currentPriceCents,
+        sellerId: 'chicago_exchange',
+        sellerName: 'Chicago Spot Market',
+        propertyId: draft.player.residencePropertyId,
+        isUnderground: comm.isRestricted,
+      });
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleMarketSell = (commodityId: CommodityId, qty: number) => {
+    if (!world) return;
+    const comm = world.market[commodityId];
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = sellCommodity(draft, {
+        commodityId,
+        quantity: qty,
+        unitPriceCents: comm.currentPriceCents,
+        buyerId: 'chicago_exchange',
+        buyerName: 'Chicago Spot Market',
+        isUnderground: comm.isRestricted,
+      });
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleRestockBusiness = (businessId: string, units: number, useMarketCash: boolean) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = restockPlayerBusiness(draft, businessId, units, useMarketCash);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleWithdrawBusinessFunds = (
+    amountCents: number,
+    dest: 'player_cash' | 'player_bank'
+  ) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = withdrawBusinessFunds(draft, amountCents, dest);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  // People & Negotiation Handlers
+  const handleConverse = (npcId: string) => {
+    let dialogue = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = converseWithNPC(draft, npcId);
+      dialogue = res.dialogue;
+      ok = res.ok;
+    });
+    audioEngine.playTypewriterKey();
+    setLastDialogueNote(dialogue);
+    if (!ok) showToast(dialogue, 'error');
+  };
+
+  const handleStartCreditNegotiation = (npcId: string) => {
+    if (!world) return;
+    const session = startNegotiation(world, {
+      npcId,
+      kind: 'credit_request',
+      basePriceCents: 35000, // $350 7-day credit request
+      quantity: 1,
+    });
+    if (session) {
+      audioEngine.playPaperTurn();
+      setActiveNegotiation(session);
+    }
+  };
+
+  const handleStartTradeNegotiation = (npcId: string) => {
+    if (!world) return;
+    const npc = world.npcs[npcId];
+    if (!npc) return;
+    const workProp = npc.workPropertyId ? world.properties[npc.workPropertyId] : null;
+    const commId: CommodityId = workProp?.activeOffer?.commodityId ?? 'olive_oil';
+    const comm = world.market[commId];
+    const session = startNegotiation(world, {
+      npcId,
+      kind: workProp?.activeOffer?.side === 'buy_from_player' ? 'trade_sell' : 'trade_buy',
+      propertyId: workProp?.id ?? null,
+      commodityId: commId,
+      quantity: 3,
+      basePriceCents: workProp?.activeOffer?.unitPriceCents ?? comm.currentPriceCents,
+      isUnderground: comm.isRestricted,
+      heatImpact: comm.isRestricted ? 6 : 0,
+    });
+    if (session) {
+      audioEngine.playPaperTurn();
+      setActiveNegotiation(session);
+    }
+  };
+
+  const handleNegotiationAction = (
+    action: 'accept' | 'counter' | 'request_credit' | 'walk_away',
+    proposedUnitCents?: number
+  ) => {
+    if (!activeNegotiation) return;
+    let updatedSession: NegotiationSession = activeNegotiation;
+    let outcomeMessage = '';
+    let completed = false;
+    mutateWorld((draft) => {
+      const res = evaluateNegotiationMove(draft, activeNegotiation, action, proposedUnitCents);
+      updatedSession = res.session;
+      outcomeMessage = res.outcomeMessage;
+      completed = res.completedTrade;
+    });
+    setActiveNegotiation(updatedSession);
+    if (completed) {
+      audioEngine.playCashRegister();
+      showToast(outcomeMessage, 'success');
+    } else {
+      audioEngine.playTypewriterKey();
+      showToast(outcomeMessage, 'info');
+    }
+  };
+
+  const handleRequestFamilyAdvancement = (npcId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = requestFamilyAdvancement(draft, npcId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playStampThud();
+    setLastDialogueNote(msg);
+    showToast(msg, ok ? 'success' : 'info');
+  };
+
+  const handleRetainLawyer = (npcId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = retainDefenseAttorney(draft, npcId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playStampThud();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handlePostBail = (caseId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = postBail(draft, caseId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playStampThud();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleBuyPossession = (catalogId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = buyPossession(draft, catalogId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleAcceptContract = (npcId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = acceptContractFromNpc(draft, npcId);
+      msg = res.message;
+      ok = res.ok;
+    });
+    if (ok) audioEngine.playStampThud();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleCompleteContract = (contractId: string) => {
+    let msg = '';
+    let ok = false;
+    mutateWorld((draft) => {
+      const res = completeContract(draft, contractId);
+      msg = res.message;
+      ok = res.ok;
+      if (res.ok && res.hoursSpent > 0) {
+        advanceSimulationTime(draft, res.hoursSpent * 60);
+      }
+    });
+    if (ok) audioEngine.playCashRegister();
+    showToast(msg, ok ? 'success' : 'error');
+  };
+
+  const handleStartDebtExtension = (npcId: string) => {
+    if (!world) return;
+    const debt = world.debts.find((d) => d.status === 'active' && d.creditorId === npcId);
+    if (!debt) {
+      showToast('No active debt found with this contact.', 'error');
+      return;
+    }
+    const fee = Math.max(2500, Math.round(debt.remainingCents * 0.08));
+    const session = startNegotiation(world, {
+      npcId,
+      kind: 'debt_extension',
+      basePriceCents: fee,
+      quantity: 1,
+    });
+    if (session) {
+      audioEngine.playPaperTurn();
+      setActiveNegotiation(session);
+    }
+  };
+
+  // Prison Action Handler
+  const handlePrisonAction = (
+    action: 'workshop' | 'yard' | 'library' | 'cafeteria' | 'visitation' | 'commissary' | 'parole_hearing'
+  ) => {
+    let msg = '';
+    let ok = false;
+    let released = false;
+    mutateWorld((draft) => {
+      const res = performPrisonRoutine(draft, action);
+      msg = res.message;
+      ok = res.ok;
+      released = Boolean(res.released);
+    });
+    if (released) {
+      audioEngine.playStampThud();
+      showToast(msg, 'success');
+    } else {
+      audioEngine.playTypewriterKey();
+      showToast(msg, ok ? 'info' : 'error');
+    }
+  };
+
+  // Screen Routing
+  if (screen === 'title') {
+    return (
+      <>
+        <TitleScreen
+          savedWorld={savedWorld}
+          muted={muted}
+          onToggleMute={() => setMuted((m) => !m)}
+          onNewLife={() => {
+            audioEngine.playPaperTurn();
+            setScreen('character_creation');
+          }}
+          onContinue={handleContinue}
+          onOpenSettings={() => setShowSettings(true)}
+        />
+        {showSettings && (
+          <SettingsModal
+            world={savedWorld}
+            muted={muted}
+            onToggleMute={() => setMuted((m) => !m)}
+            onManualSave={() => savedWorld && saveWorldLocally(savedWorld)}
+            onImportSave={(json) => {
+              const res = importWorldJson(json);
+              if (res.ok && res.state) {
+                setSavedWorld(res.state);
+                setWorld(res.state);
+                setShowSettings(false);
+                setScreen('playing');
+              }
+            }}
+            onResetToTitle={() => setShowSettings(false)}
+            onClearSave={() => {
+              clearLocalSave();
+              setSavedWorld(null);
+              setWorld(null);
+              setShowSettings(false);
+            }}
+            onClose={() => setShowSettings(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (screen === 'character_creation' || !world) {
+    return (
+      <CharacterCreation
+        continuingWorldDay={isSuccessionMode && world ? world.day : null}
+        onBack={() => {
+          if (isSuccessionMode && world) {
+            setIsSuccessionMode(false);
+            setScreen('playing');
+          } else {
+            setScreen('title');
+          }
+        }}
+        onComplete={handleCreateCharacter}
+      />
+    );
+  }
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#160D0A] text-[#E7D2AB]">
+      {/* Persistent Dark-Leather & Brass Top Header */}
+      <TopHeader
+        world={world}
+        onTapStatus={() => {
+          audioEngine.playPaperTurn();
+          setActiveTab('life');
+        }}
+        onOpenNewspaper={() => {
+          audioEngine.playPaperTurn();
+          setShowNewspaper(true);
+        }}
+        onOpenInbox={() => {
+          audioEngine.playPaperTurn();
+          setShowInbox(true);
+        }}
+        onOpenSettings={() => setShowSettings(true)}
+      />
+
+      {/* Contextual Action Feedback Strip (Non-Blocking) */}
+      {feedbackBanner && (
+        <div
+          role="status"
+          className={`shrink-0 px-4 py-2 text-xs font-typewriter border-b flex items-center justify-between gap-3 ${
+            feedbackBanner.tone === 'error'
+              ? 'bg-[#421216] border-[#8B211F] text-[#F2E3C5]'
+              : feedbackBanner.tone === 'success'
+                ? 'bg-[#2C331D] border-[#B99254]/50 text-[#F2E3C5]'
+                : 'bg-[#24140F] border-[#B99254]/45 text-[#E7D2AB]'
+          }`}
+        >
+          <span className="truncate">{feedbackBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            className="text-[11px] underline text-[#D2B47A] shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main Active Screen Canvas */}
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {activeTab === 'city' &&
+          (world.prison.isImprisoned ? (
+            <PrisonScreen world={world} onPrisonAction={handlePrisonAction} />
+          ) : (
+            <CityMapScreen
+              world={world}
+              selectedPropertyId={selectedPropertyId}
+              onSelectProperty={(id) => {
+                audioEngine.playPaperTurn();
+                setSelectedPropertyId(id);
+              }}
+              onExecuteOfferDirect={handleExecuteOfferDirect}
+              onNegotiatePropertyOffer={handleNegotiatePropertyOffer}
+              onApplyForJob={handleApplyForJob}
+              onWorkShift={handleWorkShift}
+              onPurchaseProperty={handlePurchaseProperty}
+              onRestAtHome={handleRestAtHome}
+              onAdvanceTimeHours={handleAdvanceTimeHours}
+              onOpenNpcDossier={(npcId) => {
+                setSelectedNpcId(npcId);
+                setActiveTab('people');
+              }}
+            />
+          ))}
+
+        {activeTab === 'ledger' && (
+          <LedgerScreen
+            world={world}
+            onBankTransfer={handleBankTransfer}
+            onRepayDebt={handleRepayDebt}
+            onPayKickUp={handlePayKickUp}
+            onMarketBuy={handleMarketBuy}
+            onMarketSell={handleMarketSell}
+            onRestockBusiness={handleRestockBusiness}
+            onWithdrawBusinessFunds={handleWithdrawBusinessFunds}
+          />
+        )}
+
+        {activeTab === 'people' && (
+          <PeopleScreen
+            world={world}
+            selectedNpcId={selectedNpcId}
+            activeNegotiation={activeNegotiation}
+            lastDialogueNote={lastDialogueNote}
+            onSelectNpc={(id) => {
+              audioEngine.playPaperTurn();
+              setSelectedNpcId(id);
+              setLastDialogueNote(null);
+            }}
+            onConverse={handleConverse}
+            onStartCreditNegotiation={handleStartCreditNegotiation}
+            onStartDebtExtension={handleStartDebtExtension}
+            onStartTradeNegotiation={handleStartTradeNegotiation}
+            onAcceptContract={handleAcceptContract}
+            onCompleteContract={handleCompleteContract}
+            onRequestFamilyAdvancement={handleRequestFamilyAdvancement}
+            onRetainLawyer={handleRetainLawyer}
+            onNegotiationAction={handleNegotiationAction}
+            onCloseNegotiation={() => setActiveNegotiation(null)}
+          />
+        )}
+
+        {activeTab === 'life' && (
+          <LifeScreen
+            world={world}
+            onWorkShift={handleWorkShift}
+            onRestAtHome={handleRestAtHome}
+            onAdvanceDay={handleAdvanceDay}
+            onTrainSkill={handleTrainSkill}
+            onBuyPossession={handleBuyPossession}
+            onPostBail={handlePostBail}
+            onCompleteContract={handleCompleteContract}
+            onStartSuccession={() => {
+              setIsSuccessionMode(true);
+              setScreen('character_creation');
+            }}
+          />
+        )}
+      </main>
+
+      {/* Persistent 4-Tab Vintage Brass Bottom Navigation */}
+      <BottomNav
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          audioEngine.playPaperTurn();
+          setActiveTab(tab);
+        }}
+        isImprisoned={world.prison.isImprisoned}
+      />
+
+      {/* Modals */}
+      {showNewspaper && (
+        <NewspaperModal world={world} onClose={() => setShowNewspaper(false)} />
+      )}
+
+      {showInbox && (
+        <InboxModal
+          world={world}
+          onMarkAllRead={() => {
+            mutateWorld((draft) => {
+              for (const n of draft.notifications) n.read = true;
+            });
+          }}
+          onDismissReturnSummary={() => {
+            mutateWorld((draft) => {
+              draft.pendingReturnSummary = null;
+            });
+          }}
+          onClose={() => setShowInbox(false)}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          world={world}
+          muted={muted}
+          onToggleMute={() => setMuted((m) => !m)}
+          onManualSave={() => saveWorldLocally(world)}
+          onImportSave={(json) => {
+            const res = importWorldJson(json);
+            if (res.ok && res.state) {
+              setWorld(res.state);
+              setSavedWorld(res.state);
+              setShowSettings(false);
+              showToast('Save snapshot restored.', 'success');
+            } else {
+              showToast(res.error ?? 'Failed to import save.', 'error');
+            }
+          }}
+          onResetToTitle={() => {
+            setShowSettings(false);
+            setScreen('title');
+          }}
+          onClearSave={() => {
+            clearLocalSave();
+            setSavedWorld(null);
+            setWorld(null);
+            setShowSettings(false);
+            setScreen('title');
+          }}
+          onDebugAdvanceDays={(days) => {
+            mutateWorld((draft) => {
+              advanceSimulationTime(draft, days * 24 * 60);
+            });
+            showToast(`Simulated +${days} full Chicago day(s).`, 'info');
+          }}
+          onDebugAddCash={(cents) => {
+            mutateWorld((draft) => {
+              recordTransaction(draft, {
+                sourceAccount: 'system_economy',
+                destinationAccount: 'player_cash',
+                amountCents: cents,
+                category: 'employment',
+                associatedEntityId: 'alpha_test',
+                associatedEntityName: 'Alpha Audit Test',
+                description: 'Alpha test capital injection',
+              });
+            });
+            showToast('Added $5,000 test capital to cash on hand.', 'success');
+          }}
+          onDebugTriggerPrison={() => {
+            mutateWorld((draft) => {
+              const pc = triggerTestPoliceCaseAndWarrant(draft);
+              pc.sentenceDays = 3;
+              enterPrison(draft, pc);
+            });
+            setShowSettings(false);
+            setActiveTab('city');
+            showToast('Remanded to Cook County Penitentiary (3-day sentence).', 'error');
+          }}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,699 @@
+/**
+ * MADE — Chicago 1986
+ * Core Domain Model & Persistent World State Types
+ * All monetary amounts are strictly integer cents (e.g. $12.50 = 1250).
+ */
+
+export type Gender = 'Male' | 'Female';
+
+export type BackgroundId =
+  | 'dockworker'
+  | 'bookkeeper'
+  | 'mechanic'
+  | 'bartender'
+  | 'family_connection'
+  | 'newcomer';
+
+export type NeighborhoodId =
+  | 'the_loop'
+  | 'west_loop'
+  | 'little_italy'
+  | 'bridgeport'
+  | 'chinatown'
+  | 'pilsen'
+  | 'near_north'
+  | 'lincoln_park'
+  | 'wicker_park'
+  | 'humboldt_park'
+  | 'south_shore'
+  | 'back_of_yards';
+
+export type FamilyRank =
+  | 'Civilian'
+  | 'Associate'
+  | 'Soldier'
+  | 'Caporegime'
+  | 'Consigliere'
+  | 'Underboss'
+  | 'Boss';
+
+export type SkillKey =
+  | 'negotiation'
+  | 'accounting'
+  | 'leadership'
+  | 'communication'
+  | 'businessManagement'
+  | 'organization'
+  | 'observation'
+  | 'mechanical'
+  | 'legal'
+  | 'endurance'
+  | 'discipline'
+  | 'socialIntelligence';
+
+export type CommodityId =
+  | 'olive_oil'
+  | 'spirits'
+  | 'tailoring_cloth'
+  | 'produce'
+  | 'lumber'
+  | 'auto_parts'
+  | 'untaxed_cigarettes'
+  | 'watch_lots';
+
+export type BusinessType = 'grocery_store' | 'warehouse' | 'restaurant';
+
+export type PropertyCategory =
+  | 'apartment'
+  | 'warehouse'
+  | 'grocery_store'
+  | 'restaurant'
+  | 'bar'
+  | 'auto_shop'
+  | 'social_club'
+  | 'office'
+  | 'docks'
+  | 'precinct'
+  | 'courthouse'
+  | 'prison';
+
+export type FinancialAccountId =
+  | 'player_cash'
+  | 'player_bank'
+  | 'player_business_funds'
+  | 'player_receivables'
+  | 'player_debts'
+  | 'system_economy'
+  | 'system_employer'
+  | 'system_landlord'
+  | 'system_tax_and_fees'
+  | 'system_organization';
+
+export type TransactionCategory =
+  | 'employment'
+  | 'trade_purchase'
+  | 'trade_sale'
+  | 'rent'
+  | 'bills'
+  | 'business_revenue'
+  | 'business_expense'
+  | 'payroll'
+  | 'property_purchase'
+  | 'bank_transfer'
+  | 'debt_repayment'
+  | 'credit_issued'
+  | 'kick_up'
+  | 'legal_fee'
+  | 'prison_wage'
+  | 'commissary'
+  | 'favor_or_gift'
+  | 'possession_purchase'
+  | 'bail_bond'
+  | 'contract_payout'
+  | 'initial_capital';
+
+export interface SkillProgress {
+  value: number; // 0..100
+  practiceCountToday: number;
+}
+
+export type CharacterSkills = Record<SkillKey, SkillProgress>;
+
+export interface InventoryLot {
+  commodityId: CommodityId;
+  quantity: number;
+  unitCostCents: number;
+  locationPropertyId: string;
+}
+
+export interface Possession {
+  id: string;
+  name: string;
+  category: 'vehicle' | 'clothing' | 'watch' | 'housing_upgrade' | 'document';
+  purchaseValueCents: number;
+  dailyUpkeepCents: number;
+  statusBonus: number;
+  storageBonusUnits: number;
+  condition: number; // 0..100
+  description: string;
+}
+
+export interface DebtRecord {
+  id: string;
+  creditorId: string;
+  creditorName: string;
+  debtorId: string;
+  debtorName: string;
+  principalCents: number;
+  remainingCents: number;
+  interestBpsWeekly: number; // basis points (e.g. 500 = 5%)
+  dueDay: number;
+  reason: string;
+  missedPayments: number;
+  status: 'active' | 'paid' | 'defaulted';
+}
+
+export interface PromiseRecord {
+  id: string;
+  npcId: string;
+  description: string;
+  dueDay: number;
+  status: 'open' | 'kept' | 'broken';
+  createdDay: number;
+}
+
+export interface ActiveContract {
+  id: string;
+  promiseId: string;
+  issuerNpcId: string;
+  issuerName: string;
+  organizationId: string | null;
+  kind: 'deliver_commodity' | 'collect_marker' | 'audit_books' | 'escort_shipment';
+  title: string;
+  description: string;
+  commodityId?: CommodityId;
+  requiredQty?: number;
+  rewardCents: number;
+  heatImpact: number;
+  streetRepReward: number;
+  publicRepReward: number;
+  trustReward: number;
+  acceptedDay: number;
+  dueDay: number;
+  status: 'active' | 'completed' | 'failed';
+}
+
+export interface PlayerEmployment {
+  propertyId: string;
+  employerNpcId: string;
+  title: string;
+  shiftWageCents: number;
+  shiftHours: number;
+  fatigueCost: number;
+  primarySkill: SkillKey;
+  shiftsCompleted: number;
+}
+
+export interface PlayerCharacter {
+  id: string;
+  firstName: string;
+  lastName: string;
+  nickname: string;
+  gender: Gender;
+  age: number;
+  birthYear: number;
+  portraitId: string;
+  backgroundId: BackgroundId;
+  strengthTrait: string;
+  weaknessTrait: string;
+  homeNeighborhoodId: NeighborhoodId;
+  residencePropertyId: string;
+  currentNeighborhoodId: NeighborhoodId;
+  organizationId: string | null;
+  rank: FamilyRank;
+  weeklyKickUpCents: number;
+  kickUpPaidThisWeekCents: number;
+  weeksPaidKickUp: number;
+  missedKickUpWeeks: number;
+  health: number; // 0..100
+  fatigue: number; // 0..100 (0 = rested, 100 = exhausted)
+  stress: number; // 0..100
+  streetReputation: number; // 0..100
+  publicReputation: number; // 0..100
+  heat: number; // 0..100 (law enforcement attention generated by actions)
+  baseStorageCapacity: number;
+  skills: CharacterSkills;
+  employment: PlayerEmployment | null;
+  possessions: Possession[];
+  dailyRentCents: number;
+  rentDueDay: number;
+  missedRentDays: number;
+  activeAttorneyNpcId: string | null;
+  milestones: { day: number; title: string; detail: string }[];
+  alive: boolean;
+}
+
+export interface FinancialAccounts {
+  player_cash: number;
+  player_bank: number;
+  player_business_funds: number;
+  player_receivables: number;
+  player_debts: number;
+}
+
+export interface LedgerEntry {
+  id: string;
+  timestampMinutes: number; // minutes since Day 1 00:00
+  day: number;
+  sourceAccount: FinancialAccountId;
+  destinationAccount: FinancialAccountId;
+  amountCents: number; // strictly positive integer
+  category: TransactionCategory;
+  associatedEntityId: string | null;
+  associatedEntityName: string;
+  description: string;
+  playerCashAfterCents: number;
+  playerBankAfterCents: number;
+}
+
+export interface Neighborhood {
+  id: NeighborhoodId;
+  name: string;
+  districtCode: string;
+  zoneType: 'commercial' | 'industrial' | 'residential' | 'mixed';
+  polygon: [number, number][]; // SVG 1000x1000 atlas coords
+  labelPos: [number, number];
+  population: number;
+  avgHouseholdWealthCents: number;
+  commercialDemand: number; // 0..100
+  propertyValueIndex: number; // 50..200
+  rentLevelCents: number;
+  unemploymentPct: number; // 0..40
+  crimeRate: number; // 0..100
+  policePresence: number; // 0..100
+  controllingOrgId: string | null;
+  familyInfluence: Record<string, number>; // orgId -> 0..100
+  publicReputation: number;
+  recentIncident: string;
+}
+
+export interface TradeOffer {
+  id: string;
+  commodityId: CommodityId;
+  side: 'sell_to_player' | 'buy_from_player';
+  quantityAvailable: number;
+  unitPriceCents: number;
+  expiresDay: number;
+  brokerNpcId: string;
+  isUnderground: boolean;
+  heatImpact: number;
+  note: string;
+}
+
+export interface Property {
+  id: string;
+  name: string;
+  address: string;
+  neighborhoodId: NeighborhoodId;
+  category: PropertyCategory;
+  x: number; // SVG 1000x1000 map coords
+  y: number;
+  ownerId: string; // 'player' | npcId | orgId | 'city_chicago'
+  ownerName: string;
+  controllingOrgId: string | null;
+  valueCents: number;
+  dailyRentCents: number;
+  forSale: boolean;
+  occupancyPct: number;
+  storageCapacity: number;
+  storageUsed: number;
+  imageKey: string;
+  description: string;
+  managerNpcId: string | null;
+  activeOffer: TradeOffer | null;
+  jobOpening: {
+    title: string;
+    shiftWageCents: number;
+    shiftHours: number;
+    fatigueCost: number;
+    primarySkill: SkillKey;
+  } | null;
+  businessId: string | null;
+}
+
+export interface BusinessRecord {
+  id: string;
+  propertyId: string;
+  name: string;
+  businessType: BusinessType;
+  ownerId: string;
+  neighborhoodId: NeighborhoodId;
+  managerNpcId: string | null;
+  employeeCount: number;
+  dailyPayrollCents: number;
+  dailyMaintenanceCents: number;
+  dailyRentCents: number;
+  operatingFundsCents: number;
+  inputCommodityId: CommodityId;
+  inputUnitsPerDay: number;
+  inputStock: number;
+  storageCapacity: number;
+  quality: number; // 0..100
+  reputation: number; // 0..100
+  lastDailyRevenueCents: number;
+  lastDailyProfitCents: number;
+  isOpen: boolean;
+  shortageDays: number;
+  totalLifetimeProfitCents: number;
+}
+
+export interface CommodityMarketState {
+  id: CommodityId;
+  name: string;
+  category: 'wholesale' | 'food' | 'industrial' | 'luxury' | 'contraband';
+  unitLabel: string;
+  unitStorageSize: number;
+  basePriceCents: number;
+  currentPriceCents: number;
+  previousPriceCents: number;
+  elasticity: number;
+  smoothingFactor: number;
+  availableSupply: number;
+  currentDemand: number;
+  isRestricted: boolean;
+  priceHistoryCents: number[];
+}
+
+export interface NPCPersonality {
+  ambition: number;
+  greed: number;
+  loyalty: number;
+  honesty: number;
+  patience: number;
+  aggression: number;
+  caution: number;
+  discipline: number;
+  empathy: number;
+  intelligence: number;
+  confidence: number;
+  pride: number;
+  sociability: number;
+  adaptability: number;
+  riskTolerance: number;
+  vindictiveness: number;
+}
+
+export interface NPCMemory {
+  id: string;
+  day: number;
+  category:
+    | 'deal_success'
+    | 'deal_failed'
+    | 'unpaid_debt'
+    | 'broken_promise'
+    | 'favor'
+    | 'insult'
+    | 'betrayal'
+    | 'arrest'
+    | 'gossip'
+    | 'employment'
+    | 'kick_up';
+  summary: string;
+  emotionalImpact: number; // -50..+50
+  importance: number; // 1..100
+  confidence: number; // 0..100
+  sourceNpcId: string | null;
+  financialImpactCents: number;
+}
+
+export interface NPCGoal {
+  id: string;
+  type:
+    | 'financial_security'
+    | 'career_advancement'
+    | 'business_expansion'
+    | 'debt_repayment'
+    | 'personal_safety'
+    | 'family_loyalty'
+    | 'law_enforcement'
+    | 'revenge';
+  label: string;
+  priority: number; // 1..100
+  progress: number; // 0..100
+}
+
+export interface DirectionalRelationship {
+  familiarity: number; // 0..100
+  trust: number; // -100..100
+  respect: number; // -100..100
+  friendship: number; // -100..100
+  fear: number; // 0..100
+  loyalty: number; // -100..100
+  resentment: number; // 0..100
+  suspicion: number; // 0..100
+  financialDependence: number; // 0..100
+  personalObligation: number; // -100..100 (positive = NPC owes player, negative = player owes NPC)
+  lastInteractionDay: number;
+  lastChangeReason: string;
+}
+
+export interface NPC {
+  id: string;
+  firstName: string;
+  lastName: string;
+  nickname: string | null;
+  gender: Gender;
+  age: number;
+  occupation: string;
+  roleCategory:
+    | 'family_member'
+    | 'business_owner'
+    | 'broker'
+    | 'worker'
+    | 'lawyer'
+    | 'police'
+    | 'detective'
+    | 'federal_agent'
+    | 'judge'
+    | 'inmate'
+    | 'guard';
+  organizationId: string | null;
+  rank: FamilyRank;
+  neighborhoodId: NeighborhoodId;
+  workPropertyId: string | null;
+  portraitKey: string;
+  cashCents: number;
+  debtsCents: number;
+  personality: NPCPersonality;
+  goals: NPCGoal[];
+  memories: NPCMemory[];
+  relationshipToPlayer: DirectionalRelationship;
+  knownByPlayer: boolean;
+  knownOrgRole: boolean;
+  learnedDealsCount: number;
+  failedDealsCount: number;
+  partnerReliabilityEstimate: number; // 0..100
+  status: 'active' | 'imprisoned' | 'deceased';
+  bioNote: string;
+}
+
+export interface Organization {
+  id: string;
+  name: string;
+  shortName: string;
+  colorHex: string;
+  primaryNeighborhoodId: NeighborhoodId;
+  specialty: string;
+  culture: string;
+  treasuryCents: number;
+  bossNpcId: string;
+  underbossNpcId: string;
+  consigliereNpcId: string;
+  reputation: number;
+  politicalInfluence: number;
+  internalStability: number;
+  lawEnforcementAttention: number;
+  weeklyKickUpAssociateCents: number;
+  weeklyKickUpSoldierCents: number;
+  relations: Record<string, number>; // otherOrgId -> -100..100
+  strategicGoal: string;
+}
+
+export interface PoliceCase {
+  id: string;
+  caseNumber: string;
+  incidentTitle: string;
+  incidentDay: number;
+  locationPropertyId: string;
+  locationName: string;
+  assignedDetectiveId: string;
+  assignedDetectiveName: string;
+  suspectId: string;
+  evidenceStrength: number; // 0..100
+  witnessCount: number;
+  investigationProgress: number; // 0..100
+  status:
+    | 'open_investigation'
+    | 'warrant_issued'
+    | 'arrested_awaiting_trial'
+    | 'dismissed'
+    | 'acquitted'
+    | 'convicted';
+  bailCents: number;
+  bailPaid: boolean;
+  trialDay: number | null;
+  sentenceDays: number;
+  evidenceNotes: string[];
+}
+
+export interface PrisonState {
+  isImprisoned: boolean;
+  caseId: string | null;
+  facilityName: string;
+  entryDay: number;
+  sentenceDays: number;
+  daysServed: number;
+  goodBehaviorScore: number; // 0..100
+  commissaryCents: number;
+  inmateRespect: number; // 0..100
+  guardStanding: number; // 0..100
+  routinesCompletedToday: number;
+  requiredRoutinesPerDay: number;
+  paroleEligibleDay: number;
+  paroleHearingPending: boolean;
+  lastActivityNote: string;
+  activeArea:
+    | 'cell_block'
+    | 'cafeteria'
+    | 'yard'
+    | 'library'
+    | 'workshop'
+    | 'commissary'
+    | 'visitation';
+}
+
+export interface NewspaperArticle {
+  id: string;
+  headline: string;
+  subhead: string;
+  body: string;
+  category: 'business' | 'crime' | 'city' | 'property' | 'courts';
+  neighborhoodName: string;
+}
+
+export interface NewspaperEdition {
+  editionNumber: number;
+  day: number;
+  dateLabel: string;
+  leadArticle: NewspaperArticle;
+  secondaryArticles: NewspaperArticle[];
+}
+
+export interface NotificationItem {
+  id: string;
+  day: number;
+  timeLabel: string;
+  sender: string;
+  subject: string;
+  body: string;
+  category: 'financial' | 'organization' | 'legal' | 'personal' | 'business' | 'world';
+  read: boolean;
+  urgent: boolean;
+}
+
+export interface SimulationLogEntry {
+  id: string;
+  day: number;
+  timeLabel: string;
+  actor: string;
+  action: string;
+  rationale: string;
+}
+
+export interface NegotiationSession {
+  id: string;
+  npcId: string;
+  kind:
+    | 'trade_buy'
+    | 'trade_sell'
+    | 'credit_request'
+    | 'work_raise'
+    | 'family_intro'
+    | 'favor_ask'
+    | 'debt_extension';
+  propertyId: string | null;
+  commodityId: CommodityId | null;
+  quantity: number;
+  initialAskCents: number;
+  currentOfferCents: number;
+  round: number;
+  maxRounds: number;
+  npcDialogue: string;
+  npcMoodLabel: string;
+  status: 'active' | 'accepted' | 'rejected' | 'walked_away';
+  termsSummary: string;
+  isUnderground: boolean;
+  heatImpact: number;
+}
+
+export interface OfflineReturnSummary {
+  elapsedDays: number;
+  elapsedHours: number;
+  businessProfitCents: number;
+  payrollCents: number;
+  rentCents: number;
+  newMessagesCount: number;
+  familyDevelopments: number;
+  pendingDecisions: number;
+  highlights: string[];
+}
+
+export interface ScheduledMarker {
+  lastDailyTickDay: number;
+  lastWeeklyTickWeek: number;
+  lastNewspaperDay: number;
+}
+
+export interface WorldSettings {
+  realMinutesPerGameDay: number; // default 60 (1 real hour = 1 game day)
+  sfxVolume: number; // 0..1
+  ambienceVolume: number; // 0..1
+  muted: boolean;
+  showTutorialHints: boolean;
+}
+
+export interface WorldState {
+  saveVersion: number;
+  worldSeed: number;
+  createdAtEpochMs: number;
+  lastSavedEpochMs: number;
+  lastRealTickEpochMs: number;
+  totalMinutesElapsed: number; // 0 = Oct 14, 1986 08:00 AM
+  day: number; // 1-indexed
+  hour: number; // 0..23
+  minute: number; // 0..59
+  player: PlayerCharacter;
+  accounts: FinancialAccounts;
+  ledger: LedgerEntry[];
+  inventory: InventoryLot[];
+  debts: DebtRecord[];
+  promises: PromiseRecord[];
+  contracts: ActiveContract[];
+  neighborhoods: Record<NeighborhoodId, Neighborhood>;
+  properties: Record<string, Property>;
+  businesses: Record<string, BusinessRecord>;
+  market: Record<CommodityId, CommodityMarketState>;
+  organizations: Record<string, Organization>;
+  npcs: Record<string, NPC>;
+  policeCases: PoliceCase[];
+  prison: PrisonState;
+  newspapers: NewspaperEdition[];
+  notifications: NotificationItem[];
+  simulationLog: SimulationLogEntry[];
+  archivedCharacters: {
+    name: string;
+    backgroundId: BackgroundId;
+    daysLived: number;
+    finalRank: FamilyRank;
+    finalNetWorthCents: number;
+    causeOfEnd: string;
+  }[];
+  scheduled: ScheduledMarker;
+  settings: WorldSettings;
+  rngState: number;
+  pendingReturnSummary: OfflineReturnSummary | null;
+  tutorialStep: number; // 0..4, 4 = complete
+}
+
+export interface PurchaseForecast {
+  cashOnHandCents: number;
+  upcomingObligationsCents: number;
+  obligationLabel: string;
+  purchaseCostCents: number;
+  projectedBalanceCents: number;
+  availableStorageUnits: number;
+  requiredStorageUnits: number;
+  canAffordCash: boolean;
+  hasStorageRoom: boolean;
+  warnings: string[];
+}

@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@theme {
+  --color-leather: #24140F;
+  --color-espresso: #160D0A;
+  --color-burgundy: #651D20;
+  --color-burgundy-dark: #421216;
+  --color-paper: #E7D2AB;
+  --color-parchment: #F2E3C5;
+  --color-brass: #B99254;
+  --color-gold-faded: #D2B47A;
+  --color-ink: #261B16;
+  --color-fin-green: #414B2A;
+  --color-fin-red: #8B211F;
+  --color-lake: #34505B;
+  --color-muted-gray: #877C69;
+
+  --font-display: "Playfair Display", Georgia, serif;
+  --font-serif: "Libre Baskerville", Georgia, serif;
+  --font-mono: "IBM Plex Mono", "Courier New", monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #160D0A;
+    color: #E7D2AB;
+    font-family: "Libre Baskerville", Georgia, serif;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid #D2B47A;
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: "Playfair Display", Georgia, serif;
+}
+
+.font-serif-body {
+  font-family: "Libre Baskerville", Georgia, serif;
+}
+
+.font-typewriter {
+  font-family: "IBM Plex Mono", "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Aged paper tactile surface with subtle woven grain */
+.vintage-paper {
+  background-color: #E7D2AB;
+  background-image:
+    radial-gradient(rgba(38, 27, 22, 0.045) 1px, transparent 0),
+    radial-gradient(rgba(185, 146, 84, 0.07) 1px, transparent 0),
+    linear-gradient(180deg, rgba(242, 227, 197, 0.55) 0%, rgba(231, 210, 171, 0.2) 55%, rgba(196, 170, 126, 0.25) 100%);
+  background-size: 16px 16px, 24px 24px, 100% 100%;
+  background-position: 0 0, 8px 8px, 0 0;
+  color: #261B16;
+}
+
+.vintage-parchment {
+  background-color: #F2E3C5;
+  background-image:
+    radial-gradient(rgba(38, 27, 22, 0.035) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 250, 238, 0.4) 0%, rgba(231, 210, 171, 0.2) 100%);
+  background-size: 14px 14px, 100% 100%;
+  color: #261B16;
+}
+
+/* Dark leather desk texture */
+.vintage-leather {
+  background-color: #24140F;
+  background-image:
+    radial-gradient(rgba(185, 146, 84, 0.04) 1px, transparent 0),
+    radial-gradient(rgba(0, 0, 0, 0.22) 1px, transparent 0),
+    linear-gradient(180deg, #2A1711 0%, #20120D 60%, #160D0A 100%);
+  background-size: 12px 12px, 18px 18px, 100% 100%;
+}
+
+/* Accounting ledger horizontal ruled lines */
+.ledger-ruled {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 35px,
+    rgba(38, 27, 22, 0.14) 35px,
+    rgba(38, 27, 22, 0.14) 36px
+  );
+}
+
+/* Newspaper fine newsprint texture */
+.newsprint-sheet {
+  background-color: #E6DFCE;
+  background-image:
+    radial-gradient(rgba(38, 27, 22, 0.06) 1px, transparent 0),
+    linear-gradient(180deg, rgba(244, 240, 230, 0.6) 0%, rgba(214, 205, 185, 0.35) 100%);
+  background-size: 10px 10px, 100% 100%;
+  color: #1F1915;
+}
+
+/* Brass double hairline frame */
+.brass-frame {
+  border: 1px solid rgba(185, 146, 84, 0.55);
+  box-shadow: inset 0 0 0 2px rgba(22, 13, 10, 0.7), inset 0 0 0 3px rgba(185, 146, 84, 0.24);
+}
+
+/* Vintage stamped seal */
+.vintage-stamp {
+  border: 2px solid currentColor;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  transform: rotate(-3deg);
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(22, 13, 10, 0.35);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(185, 146, 84, 0.42);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(210, 180, 122, 0.65);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
