@@ -6,6 +6,16 @@ Fixed four NPC test references, added eight regression tests, protected save rec
 
 All notable changes to **MADE** are documented in this file.
 
+## [Alpha 0.2.6] — Return Summary Fix (2026-12-22)
+
+### Fixed
+- **"While You Were Away" no longer keeps reopening (`src/App.tsx`):** Closing it with the X or Escape now counts as seen. Before, only "Dismiss" did, so it came back on the next clock tick or action.
+
+### Changed
+- **Shorter breaks no longer open it (`src/core/simulation.ts`):** It appears only after a full game day away (one real hour). Time still passes and bills are still charged during shorter breaks.
+
+---
+
 ## [Alpha 0.2.5] — Promotion Rules & Tutorial (2026-12-22)
 
 ### Added

@@ -5,7 +5,7 @@ import { payFamilyKickUp, workCurrentShift } from './economy';
 import { recordTransaction } from './money';
 import { converseWithNPC, getPromotionProgress, requestFamilyAdvancement } from './npcEngine';
 import { migrateWorldState } from './persistence';
-import { advanceSimulationTime } from './simulation';
+import { advanceSimulationTime, processOfflineCatchUp } from './simulation';
 import { TUTORIAL_COMPLETE_STEP, noteTutorialAction, setTutorialVisible } from './tutorial';
 import type { WorldState } from './types';
 import { createNewWorld } from './worldGen';
@@ -126,4 +126,12 @@ test('Older saves keep tutorial progress, and established players are not shown 
   const b = migrateWorldState(late);
   assert.equal(b.tutorialStep, TUTORIAL_COMPLETE_STEP);
   assert.equal(b.settings.showTutorialHints, false);
+});
+
+test('Only an absence of a full game day leaves a return summary to show', () => {
+  const world = makeWorld();
+  assert.ok(processOfflineCatchUp(world, world.lastRealTickEpochMs + 10 * 60_000));
+  assert.equal(world.pendingReturnSummary, null);
+  processOfflineCatchUp(world, world.lastRealTickEpochMs + 70 * 60_000);
+  assert.equal(world.pendingReturnSummary?.elapsedDays, 1);
 });

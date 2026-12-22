@@ -1097,7 +1097,8 @@ export function processOfflineCatchUp(
     ],
   };
 
-  state.pendingReturnSummary = summary;
+  // Short breaks, such as switching apps for a few minutes, should not interrupt play.
+  if (elapsedDays >= 1) state.pendingReturnSummary = summary;
   return summary;
 }
 

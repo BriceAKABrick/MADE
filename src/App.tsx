@@ -121,12 +121,45 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [feedbackBanner]);
 
+  // A boolean, not the summary object: every tick clones the world, so the object is always "new".
+  const hasReturnSummary = Boolean(world?.pendingReturnSummary);
+
   // Open Inbox automatically if returning after offline progression produced a "WHILE YOU WERE AWAY" summary
   useEffect(() => {
-    if (screen === 'playing' && world?.pendingReturnSummary) {
+    if (screen === 'playing' && hasReturnSummary) {
       setShowInbox(true);
     }
-  }, [screen, world?.pendingReturnSummary]);
+  }, [screen, hasReturnSummary]);
+
+  // Synchronous atomic state mutation + async persistence bridge.
+  // Critical player actions trigger immediate serialized save; routine actions can debounce.
+  const mutateWorld = useCallback(
+    (mutator: (draft: WorldState) => void, options?: { immediateSave?: boolean }) => {
+      const current = worldRef.current;
+      if (!current) return;
+      const draft = cloneWorldState(current);
+      mutator(draft);
+      draft.lastRealTickEpochMs = Date.now();
+      worldRef.current = draft;
+      setWorld(draft);
+      if (options?.immediateSave === false) {
+        defaultSaveCoordinator.scheduleAutosave(draft);
+      } else {
+        void defaultSaveCoordinator.saveNow(draft);
+      }
+    },
+    []
+  );
+
+  // Closing the inbox by any route counts as having seen the return summary.
+  const closeInbox = useCallback(() => {
+    setShowInbox(false);
+    if (worldRef.current?.pendingReturnSummary) {
+      mutateWorld((draft) => {
+        draft.pendingReturnSummary = null;
+      });
+    }
+  }, [mutateWorld]);
 
   // Global keyboard shortcuts (Esc to close modals, M to mute)
   useEffect(() => {
@@ -136,7 +169,7 @@ export default function App() {
       }
       if (e.key === 'Escape') {
         if (showNewspaper) setShowNewspaper(false);
-        else if (showInbox) setShowInbox(false);
+        else if (showInbox) closeInbox();
         else if (showSettings) setShowSettings(false);
         else if (activeNegotiation) setActiveNegotiation(null);
       } else if (e.key.toLowerCase() === 'm' && screen === 'playing') {
@@ -145,7 +178,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showNewspaper, showInbox, showSettings, activeNegotiation, screen]);
+  }, [showNewspaper, showInbox, showSettings, activeNegotiation, screen, closeInbox]);
 
   // Subscribe to async SaveCoordinator status updates (cached metadata, zero storage reads on render)
   useEffect(() => {
@@ -292,26 +325,6 @@ export default function App() {
       window.removeEventListener('pagehide', handlePageHide);
     };
   }, [screen, Boolean(world)]);
-
-  // Synchronous atomic state mutation + async persistence bridge.
-  // Critical player actions trigger immediate serialized save; routine actions can debounce.
-  const mutateWorld = useCallback(
-    (mutator: (draft: WorldState) => void, options?: { immediateSave?: boolean }) => {
-      const current = worldRef.current;
-      if (!current) return;
-      const draft = cloneWorldState(current);
-      mutator(draft);
-      draft.lastRealTickEpochMs = Date.now();
-      worldRef.current = draft;
-      setWorld(draft);
-      if (options?.immediateSave === false) {
-        defaultSaveCoordinator.scheduleAutosave(draft);
-      } else {
-        void defaultSaveCoordinator.saveNow(draft);
-      }
-    },
-    []
-  );
 
   // Character creation handler (new world OR persistent-world succession)
   const handleCreateCharacter = (input: CharacterCreationInput) => {
@@ -1231,7 +1244,7 @@ export default function App() {
               draft.pendingReturnSummary = null;
             });
           }}
-          onClose={() => setShowInbox(false)}
+          onClose={closeInbox}
         />
       )}
 
